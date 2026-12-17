@@ -13,6 +13,9 @@ const Env = z.object({
   MAX_UPLOAD_MB: z.coerce.number().positive().default(10),
   MAX_PDF_PAGES: z.coerce.number().int().positive().default(20),
   WORKERS: z.coerce.number().int().positive().default(4),
+  /** Durée et mémoire maximales de l'analyse d'un CV (worker arrêté au-delà). */
+  ANALYSIS_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
+  ANALYSIS_MEMORY_MB: z.coerce.number().int().min(64).default(512),
   LOG_LEVEL: z.string().default("info"),
 });
 

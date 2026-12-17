@@ -18,6 +18,8 @@ const { app, services } = await buildApp({
   maxUploadMb: config.MAX_UPLOAD_MB,
   maxPdfPages: config.MAX_PDF_PAGES,
   workers: config.WORKERS,
+  analysisTimeoutMs: config.ANALYSIS_TIMEOUT_MS,
+  analysisMemoryMb: config.ANALYSIS_MEMORY_MB,
   logLevel: config.LOG_LEVEL,
 });
 const resumed = await services.documents.resumePending();

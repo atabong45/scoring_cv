@@ -18,7 +18,7 @@ export interface TextItem {
   hidden?: HiddenReason;
 }
 
-export type HiddenReason = "couleur_blanche" | "taille_minuscule" | "hors_page" | "rendu_invisible";
+export type HiddenReason = "couleur_blanche" | "couleur_du_fond" | "taille_minuscule" | "hors_page" | "rendu_invisible";
 
 export interface Line {
   page: number;

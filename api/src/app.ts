@@ -14,6 +14,7 @@ import { DocumentService } from "./services/documents.js";
 import { MatchingService } from "./services/matching.js";
 import { CreateOfferSchema, OfferService, PatchRequirementsSchema } from "./services/offers.js";
 import { TaskQueue } from "./services/queue.js";
+import { AnalysisPool } from "./workers/pool.js";
 import { SCORE_CONFIG } from "./score/config.js";
 import { buildOpenApi } from "./openapi.js";
 
@@ -25,6 +26,10 @@ export interface AppDeps {
   maxUploadMb: number;
   maxPdfPages: number;
   workers: number;
+  /** Pool d'analyse des CV ; créé ici si absent. */
+  pool?: AnalysisPool;
+  analysisTimeoutMs?: number;
+  analysisMemoryMb?: number;
   logLevel?: string;
   now?: () => Date;
 }
@@ -48,7 +53,7 @@ function clientFor(keys: Map<string, string>, given: string | undefined): string
   return found;
 }
 
-export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: { offers: OfferService; documents: DocumentService; matching: MatchingService; docQueue: TaskQueue; scoreQueue: TaskQueue } }> {
+export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; services: { offers: OfferService; documents: DocumentService; matching: MatchingService; docQueue: TaskQueue; scoreQueue: TaskQueue; pool: AnalysisPool } }> {
   const app = Fastify({
     logger: deps.logLevel === "silent" ? false : { level: deps.logLevel ?? "info", redact: ["req.headers['x-api-key']", "req.headers.authorization"] },
     bodyLimit: 2 * 1024 * 1024,
@@ -58,7 +63,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   const docQueue = new TaskQueue(deps.workers);
   const scoreQueue = new TaskQueue(deps.workers);
   const offers = new OfferService(deps.db);
-  const documents = new DocumentService(deps.db, docQueue, { dataDir: deps.dataDir, maxPages: deps.maxPdfPages, ...(deps.now ? { now: deps.now } : {}) });
+  const pool = deps.pool ?? new AnalysisPool({ size: deps.workers, timeoutMs: deps.analysisTimeoutMs ?? 30_000, maxMemoryMb: deps.analysisMemoryMb ?? 512 });
+  const documents = new DocumentService(deps.db, docQueue, { dataDir: deps.dataDir, maxPages: deps.maxPdfPages, ...(deps.now ? { now: deps.now } : {}) }, pool);
   const matching = new MatchingService(deps.db, offers, documents, scoreQueue, deps.inference);
 
   app.decorateRequest("clientId", "");
@@ -86,7 +92,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
   app.get("/health", async () => {
     const db = await deps.db.query("SELECT 1").then(() => "ok").catch(() => "indisponible");
     const inf = deps.inference ? await deps.inference.health() : null;
-    return { status: db === "ok" ? "ok" : "degrade", database: db, inference: inf ? { status: "ok", embedding: inf.embedding.model, fallbacks: inf.fallbacks } : { status: deps.inference ? "indisponible" : "non_configure" }, scoreConfig: SCORE_CONFIG.version };
+    return { status: db === "ok" ? "ok" : "degrade", database: db, inference: inf ? { status: "ok", embedding: inf.embedding.model, fallbacks: inf.fallbacks } : { status: deps.inference ? "indisponible" : "non_configure" }, scoreConfig: SCORE_CONFIG.version, analysis: { workers: pool.size, pending: pool.pending, ...pool.stats } };
   });
   app.get("/v1/openapi.json", async () => buildOpenApi());
   app.get("/v1/schemas/offer.json", async () => offerJsonSchema());
@@ -178,5 +184,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; s
     return reply.status(204).send();
   });
 
-  return { app, services: { offers, documents, matching, docQueue, scoreQueue } };
+  app.addHook("onClose", async () => {
+    // Les analyses et scores en cours se terminent avant l'arrêt des workers.
+    await docQueue.idle();
+    await scoreQueue.idle();
+    if (!deps.pool) await pool.close();
+  });
+  return { app, services: { offers, documents, matching, docQueue, scoreQueue, pool } };
 }

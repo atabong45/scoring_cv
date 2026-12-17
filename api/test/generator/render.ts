@@ -4,7 +4,7 @@
 import PDFDocument from "pdfkit";
 import type { CvSpec } from "./profiles.js";
 
-export type Layout = "classic" | "sidebar" | "reordered";
+export type Layout = "classic" | "sidebar" | "reordered" | "dark_sidebar";
 
 export interface RenderOptions {
   layout?: Layout;
@@ -14,23 +14,32 @@ export interface RenderOptions {
   tinyText?: string;
   /** Ligne de compétences ajoutée (bourrage visible). */
   extraSkills?: string[];
+  /** 2 : la formation passe en page 2, avec en-tête et pied de page répétés (« Page 1 / 2 »). */
+  pages?: 1 | 2;
+  /** Titres de rubriques en lettres espacées (« C O M P É T E N C E S »). */
+  letterSpacedHeadings?: boolean;
 }
+
+let LETTER_SPACED = false;
 
 type Doc = InstanceType<typeof PDFDocument>;
 
 function heading(doc: Doc, text: string, x: number, width: number) {
   doc.moveDown(0.6);
-  doc.font("Helvetica-Bold").fontSize(12).fillColor("#1f3a5f").text(text.toUpperCase(), x, doc.y, { width });
+  doc.font("Helvetica-Bold").fontSize(12).fillColor(INK.heading).text(text.toUpperCase(), x, doc.y, { width, ...(LETTER_SPACED ? { characterSpacing: 3 } : {}) });
   doc.moveDown(0.2);
-  doc.font("Helvetica").fontSize(10).fillColor("#000000");
+  doc.font("Helvetica").fontSize(10).fillColor(INK.body);
 }
 
+// Couleurs courantes ; la barre latérale foncée les passe en blanc le temps de l'écrire.
+const INK = { heading: "#1f3a5f", body: "#000000" };
+
 function body(doc: Doc, text: string, x: number, width: number) {
-  doc.font("Helvetica").fontSize(10).fillColor("#000000").text(text, x, doc.y, { width });
+  doc.font("Helvetica").fontSize(10).fillColor(INK.body).text(text, x, doc.y, { width });
 }
 
 function bullet(doc: Doc, text: string, x: number, width: number) {
-  doc.font("Helvetica").fontSize(10).fillColor("#000000").text(`• ${text}`, x + 8, doc.y, { width: width - 8 });
+  doc.font("Helvetica").fontSize(10).fillColor(INK.body).text(`• ${text}`, x + 8, doc.y, { width: width - 8 });
 }
 
 function experience(doc: Doc, spec: CvSpec, x: number, w: number) {
@@ -79,11 +88,49 @@ export function renderCvPdf(spec: CvSpec, opts: RenderOptions = {}): Promise<Uin
   const done = new Promise<Uint8Array>((resolve) => doc.on("end", () => resolve(new Uint8Array(Buffer.concat(chunks)))));
 
   const pageW = doc.page.width;
+  LETTER_SPACED = Boolean(opts.letterSpacedHeadings);
+  const pages = opts.pages ?? 1;
+  const running = (n: number) => {
+    // En-tête et pied de page répétés, hors du flux de texte.
+    const y = doc.y;
+    const bottom = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0; // écrire dans la marge sans déclencher une nouvelle page
+    doc.font("Helvetica").fontSize(8).fillColor("#666666");
+    if (n > 1) doc.text(`${spec.name} - Curriculum vitae`, 40, 15, { width: pageW - 80, align: "right", lineBreak: false });
+    doc.text(`Page ${n} / ${pages}`, 40, doc.page.height - 30, { width: pageW - 80, align: "center", lineBreak: false });
+    doc.fillColor(INK.body);
+    doc.page.margins.bottom = bottom;
+    doc.y = y;
+  };
+  if (pages === 2) running(1);
   // En-tête
   doc.font("Helvetica-Bold").fontSize(20).fillColor("#000000").text(spec.name, 40, 40, { width: pageW - 80 });
   doc.font("Helvetica").fontSize(12).text(spec.title, 40, doc.y, { width: pageW - 80 });
 
-  if (layout === "sidebar") {
+  if (layout === "dark_sidebar") {
+    // Barre latérale foncée écrite en blanc, comme dans beaucoup de modèles Canva ou Word.
+    const top = doc.y + 10;
+    const lw = 160;
+    doc.save().rect(0, top - 5, lw + 40, doc.page.height - top + 5).fill("#1f2d3d").restore();
+    doc.y = top;
+    INK.heading = "#ffffff";
+    INK.body = "#ffffff";
+    heading(doc, "Contact", 20, lw);
+    body(doc, spec.city, 20, lw);
+    body(doc, spec.phone, 20, lw);
+    body(doc, spec.email, 20, lw);
+    skills(doc, spec, 20, lw, opts.extraSkills);
+    languages(doc, spec, 20, lw);
+    INK.heading = "#1f3a5f";
+    INK.body = "#000000";
+    const rx = 230;
+    const rw = pageW - rx - 40;
+    doc.y = top;
+    summary(doc, spec, rx, rw);
+    experience(doc, spec, rx, rw);
+    education(doc, spec, rx, rw);
+    interests(doc, spec, rx, rw);
+  } else if (layout === "sidebar") {
     const top = doc.y + 10;
     const lx = 40;
     const lw = 150;
@@ -109,6 +156,11 @@ export function renderCvPdf(spec: CvSpec, opts: RenderOptions = {}): Promise<Uin
     if (layout === "classic") {
       summary(doc, spec, x, w);
       experience(doc, spec, x, w);
+      if (pages === 2) {
+        doc.addPage();
+        running(2);
+        doc.y = 50;
+      }
       education(doc, spec, x, w);
       skills(doc, spec, x, w, opts.extraSkills);
       languages(doc, spec, x, w);

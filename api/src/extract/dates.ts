@@ -21,14 +21,26 @@ const MONTHS: [RegExp, number][] = [
 const MONTH_ALT =
   "janvier|janv|jan|january|fevrier|fevr|fev|febr|feb|february|mars|mar|march|avril|avr|apr|april|mai|may|juin|jun|june|juillet|juil|jul|july|aout|aou|aug|august|septembre|sept|sep|september|octobre|oct|october|novembre|nov|november|decembre|dec|december";
 const YEAR = "(?:19[5-9]\\d|20[0-6]\\d)";
-const ONE_DATE = `(?:(?:${MONTH_ALT})\\.?\\s*(?:de\\s+|')?${YEAR}|(?:0?[1-9]|1[0-2])\\s*[\\/.\\-]\\s*${YEAR}|${YEAR}\\s*[\\/\\-]\\s*(?:0[1-9]|1[0-2])(?!\\d)|${YEAR})`;
+const DAY = "(?:1er|[0-3]?\\d)";
+// Formes reconnues : « mars 2020 », « 12 mars 2020 », « mars '20 », « 2020-03-12 », « 12/03/2020 »,
+// « 03/2020 », « 2020/03 », « 2020 ».
+const ONE_DATE =
+  `(?:(?:${DAY}\\s+)?(?:${MONTH_ALT})\\.?\\s*(?:de\\s+|')?${YEAR}` +
+  `|(?:${MONTH_ALT})\\.?\\s*'\\d{2}(?!\\d)` +
+  `|${YEAR}-(?:0[1-9]|1[0-2])-[0-3]\\d` +
+  `|${DAY}\\s*[\\/.\\-]\\s*(?:0?[1-9]|1[0-2])\\s*[\\/.\\-]\\s*${YEAR}` +
+  `|(?:0?[1-9]|1[0-2])\\s*[\\/.\\-]\\s*${YEAR}` +
+  `|${YEAR}\\s*[\\/\\-]\\s*(?:0[1-9]|1[0-2])(?!\\d)` +
+  `|${YEAR})`;
 const PRESENT =
-  "(?:present|aujourd'hui|a ce jour|ce jour|actuellement|actuel|en cours|maintenant|now|current|currently|today|date|to date|jusqu'a present|ongoing)";
+  "(?:present day|present|aujourd'hui|auj\\.?|a ce jour|ce jour|a nos jours|nos jours|actuellement|actuelle|actuel|en cours|en poste|maintenant|now|current|currently|today|to date|till date|till now|date|jusqu'a present|ongoing)";
 const SEP = "\\s*(?:-|–|—|a|au|à|to|until|till|jusqu'(?:a|au|en)|>|→|\\/)\\s*";
 
 const RANGE_RE = new RegExp(`(?:\\b(?:de|du|from|between|entre)\\s+)?\\b(${ONE_DATE})${SEP}(${ONE_DATE}|${PRESENT})(?![\\d])`, "g");
 const SINCE_RE = new RegExp(`\\b(?:depuis|since|des|from)\\s+(?:le\\s+|l')?(${ONE_DATE})(?!\\s*${SEP.trim()})`, "g");
 const SINGLE_RE = new RegExp(`\\b(${ONE_DATE})\\b`, "g");
+// « 03/19 - 06/21 » : mois et année sur deux chiffres, admis seulement en période complète.
+const SHORT_RANGE_RE = new RegExp(`\\b((?:0[1-9]|1[0-2])\\/\\d{2})${SEP}((?:0[1-9]|1[0-2])\\/\\d{2}|${PRESENT})(?![\\d/])`, "g");
 
 export interface Period {
   start: number;
@@ -47,26 +59,60 @@ function monthOf(word: string): number | undefined {
 }
 
 /** Convertit une date isolée ; `edge` dit s'il s'agit d'un début ou d'une fin de période. */
+function twoDigitYear(yy: number): number {
+  // '19 -> 2019, '98 -> 1998 : bascule au-delà de l'année en cours + 1.
+  const now = new Date().getUTCFullYear() % 100;
+  return yy <= now + 1 ? 2000 + yy : 1900 + yy;
+}
+
+function monthValue(y: number, month: number, edge: "start" | "end"): number {
+  return y + (edge === "start" ? month - 1 : month) / 12;
+}
+
 export function parseOneDate(raw: string, edge: "start" | "end"): { value: number; precision: "mois" | "annee" } | null {
   const s = fold(raw).trim();
-  let m = /^([a-z]+)\.?\s*(?:de\s+|')?(\d{4})$/.exec(s);
+  let m = /^(?:(?:1er|\d{1,2})\s+)?([a-z]+)\.?\s*(?:de\s+|')?(\d{4})$/.exec(s);
   if (m) {
     const month = monthOf(m[1]!);
     if (!month) return null;
-    const y = Number(m[2]);
-    return { value: y + (edge === "start" ? month - 1 : month) / 12, precision: "mois" };
+    return { value: monthValue(Number(m[2]), month, edge), precision: "mois" };
+  }
+  m = /^([a-z]+)\.?\s*'(\d{2})$/.exec(s);
+  if (m) {
+    const month = monthOf(m[1]!);
+    if (!month) return null;
+    return { value: monthValue(twoDigitYear(Number(m[2])), month, edge), precision: "mois" };
+  }
+  m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (m) {
+    const month = Number(m[2]);
+    if (month < 1 || month > 12) return null;
+    return { value: monthValue(Number(m[1]), month, edge), precision: "mois" };
+  }
+  m = /^(?:1er|(\d{1,2}))\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})$/.exec(s);
+  if (m) {
+    const day = m[1] === undefined ? 1 : Number(m[1]);
+    const month = Number(m[2]);
+    if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+    return { value: monthValue(Number(m[3]), month, edge), precision: "mois" };
   }
   m = /^(\d{1,2})\s*[/.-]\s*(\d{4})$/.exec(s);
   if (m) {
     const month = Number(m[1]);
-    const y = Number(m[2]);
-    return { value: y + (edge === "start" ? month - 1 : month) / 12, precision: "mois" };
+    if (month < 1 || month > 12) return null;
+    return { value: monthValue(Number(m[2]), month, edge), precision: "mois" };
   }
   m = /^(\d{4})\s*[/-]\s*(\d{2})$/.exec(s);
   if (m) {
     const month = Number(m[2]);
-    const y = Number(m[1]);
-    return { value: y + (edge === "start" ? month - 1 : month) / 12, precision: "mois" };
+    if (month < 1 || month > 12) return null;
+    return { value: monthValue(Number(m[1]), month, edge), precision: "mois" };
+  }
+  m = /^(\d{2})\/(\d{2})$/.exec(s);
+  if (m) {
+    const month = Number(m[1]);
+    if (month < 1 || month > 12) return null;
+    return { value: monthValue(twoDigitYear(Number(m[2])), month, edge), precision: "mois" };
   }
   m = /^(\d{4})$/.exec(s);
   if (m) {
@@ -94,6 +140,16 @@ export function findPeriods(text: string): Period[] {
     // « 2019 - 2021 » avec deux années seules : la fin compte jusqu'au milieu de l'année aussi.
     if (end && end.value < start.value) continue;
     out.push({ start: start.value, end: end ? end.value : null, index: idx, length: m[0].length, text: text.slice(idx, idx + m[0].length), precision: start.precision });
+    taken.push([idx, idx + m[0].length]);
+  }
+  for (const m of f.matchAll(SHORT_RANGE_RE)) {
+    const idx = m.index ?? 0;
+    if (overlaps(idx, idx + m[0].length)) continue;
+    const start = parseOneDate(m[1]!, "start");
+    const isPresent = new RegExp(`^${PRESENT}$`).test(m[2]!.trim());
+    const end = isPresent ? null : parseOneDate(m[2]!, "end");
+    if (!start || (!isPresent && !end) || (end && end.value < start.value)) continue;
+    out.push({ start: start.value, end: end ? end.value : null, index: idx, length: m[0].length, text: text.slice(idx, idx + m[0].length), precision: "mois" });
     taken.push([idx, idx + m[0].length]);
   }
   for (const m of f.matchAll(SINCE_RE)) {

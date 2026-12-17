@@ -6,11 +6,11 @@ import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Db } from "../db/pool.js";
 import { AppError, notFound } from "../errors.js";
-import { CV_EXTRACTOR_VERSION, extractCv } from "../extract/cv.js";
+import { CV_EXTRACTOR_VERSION } from "../extract/cv.js";
 import { toDecimalYear } from "../extract/dates.js";
-import { buildDocumentModel, documentFromText } from "../ingest/layout.js";
-import { PdfReadError, readPdf } from "../ingest/pdf.js";
-import type { DocumentModel } from "../domain/types.js";
+import { READER_VERSION } from "../ingest/layout.js";
+import { PdfReadError } from "../ingest/pdf.js";
+import type { AnalysisPool } from "../workers/pool.js";
 import type { TaskQueue } from "./queue.js";
 
 export type DocFormat = "pdf" | "text";
@@ -51,6 +51,7 @@ export class DocumentService {
     private readonly db: Db,
     private readonly queue: TaskQueue,
     private readonly opts: { dataDir: string; maxPages: number; now?: () => Date },
+    private readonly pool: AnalysisPool,
   ) {}
 
   async ingest(clientId: string, input: { data: Uint8Array; filename?: string; mime?: string; candidateRef?: string }): Promise<DocumentView> {
@@ -101,26 +102,47 @@ export class DocumentService {
     if (!r.rowCount) return;
     const { storage_path: file, format } = r.rows[0] as { storage_path: string; format: DocFormat };
     try {
+      // Même fichier déjà analysé (même client, mêmes versions) : on réutilise l'analyse.
+      // Cas fréquent d'un CV renvoyé pour plusieurs offres ; le résultat est identique par construction.
+      const reused = await this.db.query(
+        `INSERT INTO cv_extraction (document_id, extractor_version, reader_version, profile, masked_text, quality)
+         SELECT $1, e.extractor_version, e.reader_version, e.profile, e.masked_text, e.quality
+           FROM cv_extraction e
+           JOIN document src ON src.id = e.document_id
+           JOIN document me ON me.id = $1
+          WHERE src.client_id = me.client_id AND src.sha256 = me.sha256 AND src.id <> me.id
+            AND e.extractor_version = $2 AND e.reader_version = ANY($3::text[])
+            AND (e.profile->>'referenceDate')::float8 > $4
+          ORDER BY e.created_at DESC LIMIT 1
+         RETURNING quality`,
+        [documentId, CV_EXTRACTOR_VERSION, [READER_VERSION, "text-1.0.0"], toDecimalYear(this.now()) - 1 / 12],
+      );
+      if (reused.rowCount) {
+        const unreadable = Boolean((reused.rows[0] as { quality: { unreadable?: boolean } }).quality?.unreadable);
+        await this.db.query("UPDATE document SET status = $2, processed_at = now(), error = NULL WHERE id = $1", [documentId, unreadable ? "illisible" : "analyse"]);
+        return;
+      }
       const data = new Uint8Array(await readFile(file));
-      let model: DocumentModel;
-      if (format === "pdf") model = buildDocumentModel(await readPdf(data, { maxPages: this.opts.maxPages }));
-      else model = documentFromText(Buffer.from(data).toString("utf8"));
-      const ref = toDecimalYear(this.opts.now?.() ?? new Date());
-      const { profile, maskedText } = extractCv(model, ref);
+      const ref = toDecimalYear(this.now());
+      const r = await this.pool.run({ kind: format, data, referenceDate: ref, maxPages: this.opts.maxPages });
       await this.db.query("INSERT INTO cv_extraction (document_id, extractor_version, reader_version, profile, masked_text, quality) VALUES ($1,$2,$3,$4,$5,$6)", [
         documentId,
         CV_EXTRACTOR_VERSION,
-        model.readerVersion,
-        JSON.stringify(profile),
-        maskedText,
-        JSON.stringify(model.quality),
+        r.readerVersion,
+        JSON.stringify(r.profile),
+        r.maskedText,
+        JSON.stringify(r.quality),
       ]);
-      await this.db.query("UPDATE document SET status = $2, processed_at = now(), error = NULL WHERE id = $1", [documentId, model.quality.unreadable ? "illisible" : "analyse"]);
+      await this.db.query("UPDATE document SET status = $2, processed_at = now(), error = NULL WHERE id = $1", [documentId, r.quality.unreadable ? "illisible" : "analyse"]);
     } catch (e) {
       const msg = e instanceof PdfReadError ? e.message : "Erreur interne pendant l'analyse du document.";
       await this.db.query("UPDATE document SET status = 'erreur', processed_at = now(), error = $2 WHERE id = $1", [documentId, msg]);
       if (!(e instanceof PdfReadError)) throw e;
     }
+  }
+
+  private now(): Date {
+    return this.opts.now?.() ?? new Date();
   }
 
   async get(clientId: string, id: string): Promise<DocumentView> {

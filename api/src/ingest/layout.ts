@@ -3,9 +3,9 @@
 import type { DocumentModel, HiddenText, Line, ReadingQuality, TextItem } from "../domain/types.js";
 import type { RawPdf } from "./pdf.js";
 
-export const READER_VERSION = "pdf-layout-1.0.0";
+export const READER_VERSION = "pdf-layout-1.1.0";
 
-interface PageLines {
+export interface PageLines {
   width: number;
   height: number;
   columns: number;
@@ -26,6 +26,7 @@ export function buildDocumentModel(raw: RawPdf): DocumentModel {
     }
     pages.push(layoutPage(visible, page.width, page.height));
   }
+  const removed = removeRunningLines(pages);
 
   const lines: Line[] = [];
   let text = "";
@@ -38,6 +39,7 @@ export function buildDocumentModel(raw: RawPdf): DocumentModel {
     }
   }
   const quality = assessQuality(text, raw.pages.length, hiddenText);
+  if (removed > 0) quality.reasons.push(`${removed} ligne(s) d'en-tête, de pied de page ou de numéro de page retirée(s)`);
   return {
     format: "pdf",
     pageCount: raw.pages.length,
@@ -180,7 +182,7 @@ function groupLines(items: TextItem[], column: number): Omit<Line, "start" | "en
       chars += n;
       if (it.bold) boldChars += n;
     }
-    const clean = text.replace(/[ \t]+$/g, "").replace(/^\s+/, "");
+    const clean = collapseLetterSpacing(text.replace(/[ \t]+$/g, "").replace(/^\s+/, ""));
     if (!clean) continue;
     const first = row[0]!;
     out.push({
@@ -247,4 +249,64 @@ function mergeHidden(h: HiddenText[]): HiddenText[] {
     else out.push({ ...x });
   }
   return out;
+}
+
+const PAGE_NUMBER_RE = /^(?:page|p\.?|pg)?\s*\d{1,3}\s*(?:\/|sur|of|de)\s*\d{1,3}$|^(?:page|p\.)\s*\d{1,3}$|^[-–—]?\s*\d{1,3}\s*[-–—]?$/i;
+
+/**
+ * Retire les lignes répétées en haut ou en bas des pages (nom et téléphone en en-tête,
+ * « CV - Jean Dupont » en pied de page) et les numéros de page. Elles se glissaient au
+ * milieu des rubriques et pouvaient couper un poste en deux.
+ */
+export function removeRunningLines(pages: PageLines[]): number {
+  const band = (p: PageLines, l: Omit<Line, "start" | "end">) => p.height > 0 && (l.y < p.height * 0.08 || l.y > p.height * 0.9);
+  const key = (t: string) => t.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+  const seen = new Map<string, Set<number>>();
+  if (pages.length >= 2) {
+    for (const [i, p] of pages.entries())
+      for (const l of p.lines) {
+        if (!band(p, l)) continue;
+        const k = key(l.text);
+        if (k.length < 2) continue;
+        const set = seen.get(k) ?? new Set<number>();
+        set.add(i);
+        seen.set(k, set);
+      }
+  }
+  // Nom du candidat : première ligne de la page 1 ; repris en en-tête des pages suivantes.
+  const firstLine = key(pages[0]?.lines[0]?.text ?? "");
+  const sizes = pages.flatMap((p) => p.lines.map((l) => l.fontSize)).filter((x) => x > 0).sort((a, b) => a - b);
+  const bodySize = sizes[Math.floor(sizes.length / 2)] ?? 0;
+  let removed = 0;
+  for (const [i, p] of pages.entries()) {
+    const before = p.lines.length;
+    p.lines = p.lines.filter((l) => {
+      if (!band(p, l)) return true;
+      if (PAGE_NUMBER_RE.test(l.text.trim())) return false;
+      if (i > 0) {
+        // En-tête des pages suivantes : reprend le nom, ou petite ligne isolée sans date.
+        if (firstLine.split(" ").length >= 2 && key(l.text).includes(firstLine)) return false;
+        if (bodySize > 0 && l.fontSize < bodySize * 0.85 && l.text.split(/\s+/).length <= 10 && !/\b(19|20)\d\d\b/.test(l.text)) return false;
+      }
+      // La première occurrence reste (le nom et les coordonnées en tête de la page 1 servent).
+      const where = seen.get(key(l.text));
+      return !where || where.size < 2 || Math.min(...where) === i;
+    });
+    removed += before - p.lines.length;
+  }
+  return removed;
+}
+
+/**
+ * « C O M P É T E N C E S » ou « E X P E R I E N C E   P R O » (lettres espacées par le
+ * modèle de CV) redevient « COMPÉTENCES », « EXPERIENCE PRO ». Ne touche pas une ligne
+ * normale qui contient quelques lettres isolées.
+ */
+export function collapseLetterSpacing(text: string): string {
+  const C = "(?:\\p{L}|[&'’-])";
+  if (!new RegExp(`^${C} ${C}(?: ${C})+(?: {2,}${C}(?: ${C})*)*$`, "u").test(text)) return text;
+  return text
+    .split(/ {2,}/)
+    .map((w) => w.replace(/ /g, ""))
+    .join(" ");
 }
