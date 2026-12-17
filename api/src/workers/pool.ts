@@ -8,7 +8,7 @@
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { PdfReadError } from "../ingest/pdf.js";
+import { ReadError as PdfReadError } from "../ingest/errors.js";
 import { analyzeDocument, type AnalyzeRequest, type AnalyzeResult } from "./analyze.js";
 
 export interface PoolOptions {

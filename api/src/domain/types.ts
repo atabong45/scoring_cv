@@ -50,7 +50,7 @@ export interface ReadingQuality {
 }
 
 export interface DocumentModel {
-  format: "pdf" | "text";
+  format: "pdf" | "text" | "docx" | "odt" | "rtf";
   pageCount: number;
   pages: { width: number; height: number; columns: number }[];
   lines: Line[];

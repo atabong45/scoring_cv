@@ -12,7 +12,9 @@ import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { createPool, type Db } from "../../src/db/pool.js";
 import { OFFERS, makeCv } from "../generator/profiles.js";
+import { renderCvDocx, renderCvOdt, renderCvRtf } from "../generator/office.js";
 import { renderCvPdf } from "../generator/render.js";
+import { writeZip } from "../generator/zipwrite.js";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
 const KEY_A = "cle-client-a-0123456789";
@@ -137,12 +139,46 @@ describe.skipIf(!ADMIN_URL)("API (PostgreSQL)", () => {
     expect(again.json().result.score).toBe(m.result.score);
   });
 
-  it("refuse un format pas encore pris en charge avec un message clair", async () => {
-    const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
-    const mp = multipart({ candidateRef: "cand-2" }, { name: "cv.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", data: zip });
-    const r = await app.inject({ method: "POST", url: "/v1/documents", headers: { ...A, ...mp.headers }, payload: mp.payload });
-    expect(r.statusCode).toBe(415);
-    expect(r.json().error).toBe("format_phase_2");
+  it("note un CV Word, OpenDocument ou RTF comme un PDF", async () => {
+    const spec = makeCv("backend_java", "fort");
+    const files = [
+      { name: "cv.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", data: renderCvDocx(spec, { layout: "table", darkSidebar: true }) },
+      // Mauvaise extension et mauvais type annoncé : c'est le contenu qui décide.
+      { name: "cv.bin", type: "application/octet-stream", data: renderCvOdt(spec, { layout: "textbox" }) },
+      { name: "cv.rtf", type: "application/rtf", data: renderCvRtf(spec) },
+    ];
+    for (const [i, f] of files.entries()) {
+      const mp = multipart({ jobId, candidateRef: `cand-office-${i}` }, f);
+      const r = await app.inject({ method: "POST", url: "/v1/score", headers: { ...A, ...mp.headers }, payload: mp.payload });
+      expect(r.statusCode, f.name).toBe(200);
+      expect(r.json().status, f.name).toBe("ok");
+      expect(r.json().result.score, f.name).toBeGreaterThanOrEqual(85);
+    }
+    const formats = await db.query("SELECT format FROM document WHERE candidate_id IN (SELECT id FROM candidate WHERE external_ref LIKE 'cand-office-%') ORDER BY format");
+    expect(formats.rows.map((x: { format: string }) => x.format)).toEqual(["docx", "odt", "rtf"]);
+  });
+
+  it("refuse les formats pas encore pris en charge avec un message clair", async () => {
+    const cases = [
+      { name: "cv.doc", data: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]), error: "format_phase_2" },
+      { name: "cv.png", data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]), error: "format_phase_3" },
+      { name: "notes.zip", data: writeZip([{ name: "a.txt", data: "bonjour" }]), error: "format_inconnu" },
+    ];
+    for (const c of cases) {
+      const mp = multipart({ candidateRef: "cand-2" }, { name: c.name, type: "application/octet-stream", data: c.data });
+      const r = await app.inject({ method: "POST", url: "/v1/documents", headers: { ...A, ...mp.headers }, payload: mp.payload });
+      expect(r.statusCode, c.name).toBe(415);
+      expect(r.json().error, c.name).toBe(c.error);
+    }
+  });
+
+  it("un Word abîmé finit en erreur lisible, sans bloquer le service", async () => {
+    const full = renderCvDocx(makeCv("rh"));
+    const mp = multipart({ jobId, candidateRef: "cand-broken" }, { name: "cv.docx", type: "application/octet-stream", data: full.slice(0, 2000) });
+    const r = await app.inject({ method: "POST", url: "/v1/score", headers: { ...A, ...mp.headers }, payload: mp.payload });
+    const m = r.json();
+    expect(m.status).toBe("erreur");
+    expect(JSON.stringify(m)).toMatch(/illisible|tronqu/i);
   });
 
   it("classe plusieurs CV pour une offre", async () => {

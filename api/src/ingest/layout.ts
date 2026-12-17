@@ -1,9 +1,14 @@
 // Reconstruction de la mise en page : lignes, colonnes, ordre de lecture et indice de qualité.
 
 import type { DocumentModel, HiddenText, Line, ReadingQuality, TextItem } from "../domain/types.js";
+import type { RawFlow } from "./flow.js";
 import type { RawPdf } from "./pdf.js";
 
 export const READER_VERSION = "pdf-layout-1.1.0";
+/** Versions des lecteurs des formats à paragraphes (Word, OpenDocument, RTF). */
+export const FLOW_READER_VERSIONS = { docx: "docx-1.0.0", odt: "odt-1.0.0", rtf: "rtf-1.0.0" } as const;
+/** Toutes les versions de lecteur en cours, pour réutiliser une analyse déjà faite. */
+export const CURRENT_READER_VERSIONS = [READER_VERSION, "text-1.0.0", ...Object.values(FLOW_READER_VERSIONS)];
 
 export interface PageLines {
   width: number;
@@ -66,6 +71,41 @@ export function buildDocumentModel(raw: RawPdf): DocumentModel {
     hiddenText: mergeHidden(hiddenText),
     quality,
     readerVersion: READER_VERSION,
+  };
+}
+
+/**
+ * Document à paragraphes (Word, OpenDocument, RTF) : une ligne par paragraphe ou saut de ligne,
+ * avec la taille et la graisse qui aident à reconnaître les titres de rubrique.
+ */
+export function documentFromFlow(flow: RawFlow): DocumentModel {
+  const lines: Line[] = [];
+  let text = "";
+  let truncated = false;
+  for (const p of flow.paragraphs) {
+    const t = collapseLetterSpacing(p.text);
+    if (text.length + t.length > MAX_TEXT_CHARS) {
+      truncated = true;
+      break;
+    }
+    const start = text.length;
+    text += t;
+    lines.push({ page: 1, y: lines.length, x0: 0, x1: 0, text: t, fontSize: p.fontSize, bold: p.bold, column: 0, start, end: text.length });
+    text += "\n";
+  }
+  const hiddenText: HiddenText[] = flow.hidden.map((h) => ({ text: h.text.slice(0, 2000), page: 1, reason: h.reason }));
+  const quality = assessQuality(text, 1, hiddenText);
+  if (quality.unreadable && flow.images > 0) quality.reasons.push(`${flow.images} image(s) dans le document : le CV est sans doute une image collée dans le fichier`);
+  if (truncated) quality.reasons.push(TRUNCATED_REASON);
+  return {
+    format: flow.format,
+    pageCount: 1,
+    pages: [{ width: 0, height: 0, columns: 1 }],
+    lines,
+    text,
+    hiddenText: mergeHidden(hiddenText),
+    quality,
+    readerVersion: FLOW_READER_VERSIONS[flow.format],
   };
 }
 

@@ -2,7 +2,7 @@
 // Un PDF piégé (boucle, mémoire) ne bloque ainsi que ce fil, que le pool arrête et remplace.
 
 import { parentPort } from "node:worker_threads";
-import { PdfReadError } from "../ingest/pdf.js";
+import { ReadError as PdfReadError } from "../ingest/errors.js";
 import { analyzeDocument, type AnalyzeRequest } from "./analyze.js";
 
 if (!parentPort) throw new Error("analysis-worker doit être lancé comme worker");

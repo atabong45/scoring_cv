@@ -8,21 +8,31 @@ import type { Db } from "../db/pool.js";
 import { AppError, notFound } from "../errors.js";
 import { CV_EXTRACTOR_VERSION } from "../extract/cv.js";
 import { toDecimalYear } from "../extract/dates.js";
-import { READER_VERSION } from "../ingest/layout.js";
-import { PdfReadError } from "../ingest/pdf.js";
+import { CURRENT_READER_VERSIONS } from "../ingest/layout.js";
+import { ReadError } from "../ingest/errors.js";
+import { detectOfficeKind } from "../ingest/zip.js";
 import type { AnalysisPool } from "../workers/pool.js";
 import type { TaskQueue } from "./queue.js";
 
-export type DocFormat = "pdf" | "text";
+export type DocFormat = "pdf" | "text" | "docx" | "odt" | "rtf";
 
 export function sniffFormat(buf: Uint8Array, mime?: string, filename?: string): DocFormat {
   const head = Buffer.from(buf.subarray(0, 8));
   if (head.subarray(0, 5).toString("latin1") === "%PDF-") return "pdf";
   const name = (filename ?? "").toLowerCase();
-  // ZIP (docx, odt), RTF, anciens .doc : prévus en phase 2.
-  if (head[0] === 0x50 && head[1] === 0x4b) throw new AppError(415, "format_phase_2", "Les fichiers Word (.docx) et OpenDocument (.odt) seront pris en charge en phase 2. Envoyez le CV en PDF.");
-  if (head.subarray(0, 5).toString("latin1") === "{\\rtf") throw new AppError(415, "format_phase_2", "Les fichiers RTF seront pris en charge en phase 2. Envoyez le CV en PDF.");
-  if (head[0] === 0xd0 && head[1] === 0xcf) throw new AppError(415, "format_phase_2", "Les anciens fichiers Word (.doc) seront pris en charge en phase 2. Envoyez le CV en PDF.");
+  if (head[0] === 0x50 && head[1] === 0x4b) {
+    const kind = detectOfficeKind(buf);
+    if (kind) return kind;
+    // Archive qui n'a pas pu être parcourue (tronquée, abîmée) : on se fie au nom du fichier,
+    // et la lecture dira précisément ce qui ne va pas.
+    if (kind === undefined && /\.(docx|docm|dotx)$/.test(name)) return "docx";
+    if (kind === undefined && /\.(odt|ott)$/.test(name)) return "odt";
+    throw new AppError(415, "format_inconnu", "Ce fichier ZIP n'est pas un document texte : envoyez un CV en PDF, Word (.docx), OpenDocument (.odt) ou RTF.");
+  }
+  if (head.subarray(0, 5).toString("latin1") === "{\\rtf") return "rtf";
+  if (head[0] === 0xd0 && head[1] === 0xcf) {
+    throw new AppError(415, "format_phase_2", "Ancien format Word (.doc) ou fichier protégé par mot de passe : enregistrez le CV en .docx ou en PDF, sans mot de passe.");
+  }
   if ((head[0] === 0xff && head[1] === 0xd8) || head.subarray(1, 4).toString("latin1") === "PNG" || /\.(jpe?g|png|tiff?|webp|heic)$/.test(name)) {
     throw new AppError(415, "format_phase_3", "Les images de CV seront lues par OCR en phase 3. Envoyez un PDF contenant du texte.");
   }
@@ -30,7 +40,7 @@ export function sniffFormat(buf: Uint8Array, mime?: string, filename?: string): 
     const text = Buffer.from(buf).toString("utf8");
     if (!text.includes("\uFFFD")) return "text";
   }
-  throw new AppError(415, "format_inconnu", "Format non reconnu : envoyez un PDF (ou du texte brut).");
+  throw new AppError(415, "format_inconnu", "Format non reconnu : envoyez un CV en PDF, Word (.docx), OpenDocument (.odt), RTF ou texte brut.");
 }
 
 export interface DocumentView {
@@ -60,7 +70,7 @@ export class DocumentService {
     const sha = createHash("sha256").update(input.data).digest("hex");
     const dir = path.join(this.opts.dataDir, encodeURIComponent(clientId));
     await mkdir(dir, { recursive: true });
-    const storagePath = path.join(dir, `${randomUUID()}.${format === "pdf" ? "pdf" : "txt"}`);
+    const storagePath = path.join(dir, `${randomUUID()}.${format === "text" ? "txt" : format}`);
     await writeFile(storagePath, input.data, { mode: 0o600 });
 
     const cand = input.candidateRef
@@ -115,7 +125,7 @@ export class DocumentService {
             AND (e.profile->>'referenceDate')::float8 > $4
           ORDER BY e.created_at DESC LIMIT 1
          RETURNING quality`,
-        [documentId, CV_EXTRACTOR_VERSION, [READER_VERSION, "text-1.0.0"], toDecimalYear(this.now()) - 1 / 12],
+        [documentId, CV_EXTRACTOR_VERSION, CURRENT_READER_VERSIONS, toDecimalYear(this.now()) - 1 / 12],
       );
       if (reused.rowCount) {
         const unreadable = Boolean((reused.rows[0] as { quality: { unreadable?: boolean } }).quality?.unreadable);
@@ -135,9 +145,9 @@ export class DocumentService {
       ]);
       await this.db.query("UPDATE document SET status = $2, processed_at = now(), error = NULL WHERE id = $1", [documentId, r.quality.unreadable ? "illisible" : "analyse"]);
     } catch (e) {
-      const msg = e instanceof PdfReadError ? e.message : "Erreur interne pendant l'analyse du document.";
+      const msg = e instanceof ReadError ? e.message : "Erreur interne pendant l'analyse du document.";
       await this.db.query("UPDATE document SET status = 'erreur', processed_at = now(), error = $2 WHERE id = $1", [documentId, msg]);
-      if (!(e instanceof PdfReadError)) throw e;
+      if (!(e instanceof ReadError)) throw e;
     }
   }
 

@@ -5,6 +5,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { TextItem, HiddenReason } from "../domain/types.js";
+import { ReadError } from "./errors.js";
 
 const require = createRequire(import.meta.url);
 
@@ -14,14 +15,8 @@ export interface RawPdf {
   failedPages?: number[];
 }
 
-export class PdfReadError extends Error {
-  constructor(
-    message: string,
-    readonly code: "chiffre" | "corrompu" | "trop_de_pages" | "delai_depasse" | "trop_lourd",
-  ) {
-    super(message);
-  }
-}
+/** Nom historique de l'erreur de lecture, gardé pour le code existant. */
+export { ReadError as PdfReadError };
 
 type PdfJs = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 let pdfjsPromise: Promise<PdfJs> | undefined;
@@ -47,12 +42,12 @@ export async function readPdf(data: Uint8Array, opts: { maxPages?: number } = {}
     }).promise;
   } catch (err) {
     const name = (err as { name?: string }).name ?? "";
-    if (name === "PasswordException") throw new PdfReadError("PDF protégé par mot de passe", "chiffre");
-    throw new PdfReadError(`PDF illisible : ${(err as Error).message}`, "corrompu");
+    if (name === "PasswordException") throw new ReadError("PDF protégé par mot de passe", "chiffre");
+    throw new ReadError(`PDF illisible : ${(err as Error).message}`, "corrompu");
   }
   if (doc.numPages > maxPages) {
     await doc.destroy();
-    throw new PdfReadError(`Le document a ${doc.numPages} pages, la limite est ${maxPages}`, "trop_de_pages");
+    throw new ReadError(`Le document a ${doc.numPages} pages, la limite est ${maxPages}`, "trop_de_pages");
   }
 
   const ops = pdfjs.OPS;
@@ -71,7 +66,7 @@ export async function readPdf(data: Uint8Array, opts: { maxPages?: number } = {}
   } finally {
     await doc.destroy();
   }
-  if (failedPages.length === pages.length) throw new PdfReadError("PDF illisible : aucune page n'a pu être lue", "corrompu");
+  if (failedPages.length === pages.length) throw new ReadError("PDF illisible : aucune page n'a pu être lue", "corrompu");
   return failedPages.length ? { pages, failedPages } : { pages };
 }
 
@@ -204,7 +199,7 @@ export function luminance([r, g, b]: [number, number, number]): number {
 }
 
 /** Rapport de contraste WCAG entre deux luminances (1 = identiques, 21 = noir sur blanc). */
-function contrast(a: number, b: number): number {
+export function contrast(a: number, b: number): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 

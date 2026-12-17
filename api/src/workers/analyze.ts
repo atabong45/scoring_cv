@@ -3,11 +3,14 @@
 
 import type { CvProfile, ReadingQuality } from "../domain/types.js";
 import { extractCv } from "../extract/cv.js";
-import { buildDocumentModel, documentFromText } from "../ingest/layout.js";
+import { readDocx } from "../ingest/docx.js";
+import { buildDocumentModel, documentFromFlow, documentFromText } from "../ingest/layout.js";
+import { readOdt } from "../ingest/odt.js";
 import { readPdf } from "../ingest/pdf.js";
+import { readRtf } from "../ingest/rtf.js";
 
 export interface AnalyzeRequest {
-  kind: "pdf" | "text";
+  kind: "pdf" | "text" | "docx" | "odt" | "rtf";
   data: Uint8Array;
   referenceDate: number;
   maxPages: number;
@@ -30,9 +33,13 @@ export async function analyzeDocument(req: AnalyzeRequest): Promise<AnalyzeResul
     const raw = await readPdf(req.data, { maxPages: req.maxPages });
     t1 = performance.now();
     model = buildDocumentModel(raw);
-  } else {
+  } else if (req.kind === "text") {
     t1 = performance.now();
     model = documentFromText(Buffer.from(req.data).toString("utf8"));
+  } else {
+    const flow = req.kind === "docx" ? readDocx(req.data) : req.kind === "odt" ? readOdt(req.data) : readRtf(req.data);
+    t1 = performance.now();
+    model = documentFromFlow(flow);
   }
   const t2 = performance.now();
   const { profile, maskedText } = extractCv(model, req.referenceDate);
