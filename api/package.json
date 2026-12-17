@@ -1,0 +1,38 @@
+{
+  "name": "scoring-cv-api",
+  "version": "0.1.0",
+  "description": "API de scoring CV / offre d emploi, sans LLM",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/db/migrations','dist/src/db/migrations',{recursive:true})\"",
+    "start": "node dist/src/index.js",
+    "dev": "tsx src/index.ts",
+    "migrate": "node dist/src/db/migrate.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "gen:samples": "tsx test/generator/write-samples.ts",
+    "migrate:dev": "tsx src/db/migrate.ts"
+  },
+  "dependencies": {
+    "@fastify/multipart": "^10.1.10",
+    "fastify": "^5.12.10",
+    "pdfjs-dist": "^4.10.38",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pdfkit": "^0.17.7",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.11.0",
+    "pdfkit": "^0.21.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}

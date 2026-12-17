@@ -1,0 +1,7 @@
+# Modèles réels (BGE-M3, reranker, GLiNER, spaCy). Sans ces paquets, le service tourne
+# avec le moteur « lexical » (n-grammes de caractères), utile pour les tests.
+-r requirements.txt
+torch>=2.4
+sentence-transformers>=3.3
+gliner>=0.2.13
+spacy>=3.8
