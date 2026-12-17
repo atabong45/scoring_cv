@@ -30,7 +30,7 @@ export class InferenceClient {
     this.maxTexts = opts.maxTexts ?? 500;
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T | null> {
+  private async post<T>(path: string, body: unknown, retry = true): Promise<T | null> {
     // Après une panne, on laisse le service tranquille 30 s au lieu d'attendre le délai à chaque CV.
     if (Date.now() < this.downUntil) return null;
     try {
@@ -40,6 +40,14 @@ export class InferenceClient {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      if (res.status === 503) {
+        // Service occupé mais vivant : une seule nouvelle tentative après le délai qu'il indique,
+        // sans le marquer en panne (sinon tout un lot perdrait la similarité de sens).
+        const wait = Math.min(5, Math.max(0.2, Number(res.headers.get("retry-after")) || 1)) * 1000;
+        if (!retry) return null;
+        await new Promise((r) => setTimeout(r, wait));
+        return this.post<T>(path, body, false);
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as T;
     } catch {

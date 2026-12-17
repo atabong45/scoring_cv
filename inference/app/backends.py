@@ -176,6 +176,12 @@ class Engines:
             if os.getenv("NER_MODEL", "urchade/gliner_multi-v2.1") != "none":
                 self._try("ner", lambda: GlinerNer(os.getenv("NER_MODEL", "urchade/gliner_multi-v2.1")), backend)
         self.cache = LruCache(int(os.getenv("EMBEDDING_CACHE_SIZE", "20000")))
+        self.gate = Gate(int(os.getenv("MODEL_CONCURRENCY", "1")), float(os.getenv("MODEL_QUEUE_WAIT_S", "20")))
+        threads = os.getenv("TORCH_THREADS")
+        if threads and not isinstance(self.embedder, LexicalEmbedder):
+            import torch
+
+            torch.set_num_threads(int(threads))
 
     def _try(self, attr: str, factory, backend: str) -> None:
         try:
@@ -187,15 +193,61 @@ class Engines:
             log.warning("repli sur le moteur lexical pour %s", msg)
             self.errors.append(msg)
 
+    def cache_key(self, text: str, kind: str) -> str:
+        """Empreinte du texte : le cache ne garde aucun texte en clair, seulement des vecteurs."""
+        h = hashlib.blake2b(digest_size=16)
+        for part in (self.embedder.name, kind, text):
+            h.update(part.encode("utf-8", "surrogatepass"))
+            h.update(b"\x00")
+        return h.hexdigest()
+
     def embed(self, texts: list[str], kind: str = "passage") -> np.ndarray:
-        keys = [f"{kind}\x00{t}" for t in texts]
-        out: list[np.ndarray | None] = [self.cache.get(k) for k in keys]
-        missing = [i for i, v in enumerate(out) if v is None]
-        if missing:
-            vecs = self.embedder.encode([texts[i] for i in missing], kind)
-            for i, v in zip(missing, vecs):
-                out[i] = v
-                self.cache.put(keys[i], v)
         if not texts:
             return np.zeros((0, 1), dtype=np.float32)
+        keys = [self.cache_key(t, kind) for t in texts]
+        out: list[np.ndarray | None] = [self.cache.get(k) for k in keys]
+        # Textes absents du cache, sans doublon : un même passage n'est calculé qu'une fois.
+        todo: dict[str, int] = {}
+        for i, v in enumerate(out):
+            if v is None and keys[i] not in todo:
+                todo[keys[i]] = i
+        if todo:
+            idx = list(todo.values())
+            with self.gate:
+                vecs = self.embedder.encode([texts[i] for i in idx], kind)
+            fresh = {keys[i]: v for i, v in zip(idx, vecs)}
+            for k, v in fresh.items():
+                self.cache.put(k, v)
+            out = [v if v is not None else fresh[keys[i]] for i, v in enumerate(out)]
         return np.stack(out)  # type: ignore[arg-type]
+
+    def rerank(self, query: str, passages: list[str]) -> list[float]:
+        with self.gate:
+            return self.reranker.score(query, passages)
+
+    def ner_extract(self, text: str, labels: list[str], threshold: float) -> list[dict]:
+        with self.gate:
+            return self.ner.extract(text, labels, threshold)
+
+
+class Busy(Exception):
+    """Trop d'appels en attente : le client bascule sur son repli au lieu d'attendre."""
+
+
+class Gate:
+    """Limite le nombre de calculs de modèle simultanés.
+
+    Plusieurs passes avant d'un modèle en parallèle sur le même processeur se gênent (chaque
+    passe utilise déjà tous les cœurs) : on les fait passer une par une, avec une attente bornée.
+    """
+
+    def __init__(self, slots: int, wait_s: float) -> None:
+        self.sem = threading.BoundedSemaphore(max(1, slots))
+        self.wait_s = wait_s
+
+    def __enter__(self) -> None:
+        if not self.sem.acquire(timeout=self.wait_s):
+            raise Busy(f"service occupé (attente > {self.wait_s} s)")
+
+    def __exit__(self, *exc: object) -> None:
+        self.sem.release()

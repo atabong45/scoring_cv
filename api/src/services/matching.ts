@@ -100,9 +100,9 @@ export class MatchingService {
     const run = r.rows[0];
     if (!run) throw notFound("Campagne");
     const m = await this.db.query(
-      `SELECT m.id, m.document_id, d.candidate_id, m.status, m.score, m.confidence, m.result->>'band' AS band,
+      `SELECT m.id, m.document_id, d.candidate_id, c.external_ref AS candidate_ref, m.status, m.score, m.confidence, m.result->>'band' AS band,
               m.result->'strengths' AS strengths, m.result->'gaps' AS gaps, m.result->'eligibility'->'reasons' AS reasons
-         FROM match m JOIN document d ON d.id = m.document_id
+         FROM match m JOIN document d ON d.id = m.document_id LEFT JOIN candidate c ON c.id = d.candidate_id
         WHERE m.run_id = $1 ORDER BY m.status = 'ok' DESC, m.score DESC NULLS LAST LIMIT $2`,
       [runId, limit],
     );
@@ -114,7 +114,7 @@ export class MatchingService {
       done: run.done,
       createdAt: run.created_at,
       finishedAt: run.finished_at,
-      ranking: m.rows.map((x, i) => ({ rank: i + 1, matchId: x.id, documentId: x.document_id, candidateId: x.candidate_id, status: x.status, score: x.score, confidence: x.confidence, band: x.band, strengths: x.strengths ?? [], gaps: x.gaps ?? [], eligibilityReasons: x.reasons ?? [] })),
+      ranking: m.rows.map((x, i) => ({ rank: i + 1, matchId: x.id, documentId: x.document_id, candidateId: x.candidate_id, candidateRef: x.candidate_ref ?? null, status: x.status, score: x.score, confidence: x.confidence, band: x.band, strengths: x.strengths ?? [], gaps: x.gaps ?? [], eligibilityReasons: x.reasons ?? [] })),
     };
   }
 

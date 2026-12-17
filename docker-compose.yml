@@ -47,6 +47,8 @@ services:
       INFERENCE_URL: http://inference:8000
       INFERENCE_TOKEN: ${INFERENCE_TOKEN:-}
       WORKERS: ${WORKERS:-4}
+      ANALYSIS_TIMEOUT_MS: ${ANALYSIS_TIMEOUT_MS:-30000}
+      ANALYSIS_MEMORY_MB: ${ANALYSIS_MEMORY_MB:-512}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - cvdata:/data

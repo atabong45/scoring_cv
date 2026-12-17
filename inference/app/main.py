@@ -11,10 +11,11 @@ import os
 import time
 
 import numpy as np
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .backends import Engines
+from .backends import Busy, Engines
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 
@@ -23,6 +24,11 @@ MAX_CHARS = int(os.getenv("MAX_CHARS", "4000"))
 
 app = FastAPI(title="scoring-cv inference", version="1.0.0")
 engines = Engines()
+
+
+@app.exception_handler(Busy)
+def busy_handler(_: Request, exc: Busy) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)}, headers={"Retry-After": "2"})
 
 
 def check_token(x_inference_token: str | None = Header(default=None)) -> None:
@@ -68,6 +74,7 @@ def health() -> dict:
         "rerank": {"model": engines.reranker.name},
         "ner": {"model": engines.ner.name},
         "fallbacks": engines.errors,
+        "cache": {"entries": len(engines.cache.data), "capacity": engines.cache.size},
     }
 
 
@@ -100,9 +107,9 @@ def similarity(body: SimilarityIn) -> dict:
 
 @app.post("/rerank", dependencies=[Depends(check_token)])
 def rerank(body: RerankIn) -> dict:
-    return {"model": engines.reranker.name, "scores": [round(s, 4) for s in engines.reranker.score(body.query, _clip(body.passages))]}
+    return {"model": engines.reranker.name, "scores": [round(s, 4) for s in engines.rerank(body.query, _clip(body.passages))]}
 
 
 @app.post("/ner", dependencies=[Depends(check_token)])
 def ner(body: NerIn) -> dict:
-    return {"model": engines.ner.name, "entities": engines.ner.extract(body.text, body.labels, body.threshold)}
+    return {"model": engines.ner.name, "entities": engines.ner_extract(body.text, body.labels, body.threshold)}

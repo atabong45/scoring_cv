@@ -55,3 +55,43 @@ def test_token_required_when_configured(monkeypatch):
     monkeypatch.setenv("INFERENCE_TOKEN", "secret")
     assert client.post("/embed", json={"texts": ["a"]}).status_code == 401
     assert client.post("/embed", json={"texts": ["a"]}, headers={"X-Inference-Token": "secret"}).status_code == 200
+
+
+def test_cache_keeps_no_plain_text():
+    from app.main import engines
+
+    secret = "Marie Fotso, 12 rue des Manguiers, Yaoundé"
+    client.post("/embed", json={"texts": [secret]})
+    assert all(secret not in k and "Fotso" not in k for k in engines.cache.data)
+    assert all(len(k) == 32 for k in engines.cache.data)
+
+
+def test_duplicates_in_one_call_are_computed_once(monkeypatch):
+    from app.main import engines
+
+    calls: list[int] = []
+    real = engines.embedder.encode
+
+    def spy(texts, kind="passage"):
+        calls.append(len(texts))
+        return real(texts, kind)
+
+    monkeypatch.setattr(engines.embedder, "encode", spy)
+    r = client.post("/embed", json={"texts": ["texte neuf A", "texte neuf A", "texte neuf B", "texte neuf A"]})
+    assert r.status_code == 200 and len(r.json()["vectors"]) == 4
+    assert calls == [2]
+    client.post("/embed", json={"texts": ["texte neuf B"]})
+    assert calls == [2]  # déjà en cache
+
+
+def test_busy_service_answers_503(monkeypatch):
+    from app.main import engines
+    from app.backends import Gate
+
+    gate = Gate(1, 0.05)
+    gate.sem.acquire()  # un calcul déjà en cours
+    monkeypatch.setattr(engines, "gate", gate)
+    r = client.post("/embed", json={"texts": ["jamais vu avant 503"]})
+    assert r.status_code == 503
+    assert r.headers.get("retry-after") == "2"
+    gate.sem.release()

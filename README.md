@@ -56,11 +56,13 @@ Les migrations s'appliquent au démarrage de l'API.
 | `INFERENCE_TIMEOUT_MS` | 8000 | Au-delà, la note est calculée sans la partie sémantique |
 | `DATA_DIR` | `./data` | Fichiers CV reçus |
 | `MAX_UPLOAD_MB` / `MAX_PDF_PAGES` | 10 / 20 | Limites des fichiers |
-| `WORKERS` | 4 | Analyses en parallèle |
+| `WORKERS` | 4 | Analyses en parallèle (un fil d'exécution isolé par analyse) |
+| `ANALYSIS_TIMEOUT_MS` | 30000 | Au-delà, l'analyse d'un fichier est arrêtée et le fil remplacé |
+| `ANALYSIS_MEMORY_MB` | 512 | Mémoire maximale d'une analyse ; un fichier qui la dépasse est refusé sans toucher aux autres |
 
 ### Variables du service Python
 
-`INFERENCE_BACKEND` (`auto`, `models`, `lexical`), `EMBEDDING_MODEL` (`BAAI/bge-m3`), `RERANK_MODEL` (`BAAI/bge-reranker-v2-m3`), `NER_MODEL` (`urchade/gliner_multi-v2.1` ou `none`), `INFERENCE_DEVICE`, `EMBEDDING_COS_LO` / `EMBEDDING_COS_HI` (bornes de recalage des similarités, 0,55 et 0,85), `INFERENCE_TOKEN`.
+`INFERENCE_BACKEND` (`auto`, `models`, `lexical`), `EMBEDDING_MODEL` (`BAAI/bge-m3`), `RERANK_MODEL` (`BAAI/bge-reranker-v2-m3`), `NER_MODEL` (`urchade/gliner_multi-v2.1` ou `none`), `INFERENCE_DEVICE`, `EMBEDDING_COS_LO` / `EMBEDDING_COS_HI` (bornes de recalage des similarités, 0,55 et 0,85), `INFERENCE_TOKEN`, `EMBEDDING_CACHE_SIZE` (20000 vecteurs gardés en mémoire, clés hachées : aucun texte de CV n'y est conservé en clair), `MODEL_CONCURRENCY` (1 calcul de modèle à la fois), `MODEL_QUEUE_WAIT_S` (20 s d'attente au plus, puis réponse `503` avec `Retry-After`, que l'API retente une fois), `TORCH_THREADS` (fils de calcul de PyTorch).
 
 En mode `auto`, si un modèle ne se charge pas, le service passe au moteur lexical et l'indique dans `/health`.
 
@@ -142,6 +144,8 @@ POST /v1/match-runs           # {"jobId": "...", "documentIds": ["...", "..."]} 
 GET  /v1/match-runs/{id}      # avancement puis classement
 ```
 
+Chaque ligne du classement rappelle le `candidateRef` donné à l'envoi du fichier.
+
 ### 5. Retours d'usage et effacement
 
 ```bash
@@ -156,7 +160,7 @@ Les retours serviront plus tard à régler les pondérations (LightGBM) sur des 
 1. **Lecture du PDF** (pdf.js) : texte avec positions et polices, détection des colonnes, ordre de lecture. Le texte caché (blanc sur blanc, taille minuscule, hors page) est écarté et signalé.
 2. **Découpage en rubriques** (profil, expérience, formation, compétences, langues...) par les titres.
 3. **Masquage** : nom, e-mail, téléphone, date de naissance, état civil, photo et genre grammatical sont retirés avant le calcul. Le nom et le genre ne changent donc pas la note (vérifié par les tests).
-4. **Extraction** : postes et dates (périodes fusionnées, stages comptés à moitié), compétences (dictionnaire de 179 concepts avec variantes, sigles sensibles à la casse, fautes de frappe légères, négations), diplômes ramenés au cadre européen (BEPC à doctorat, systèmes camerounais francophone et anglophone), langues avec niveau CECRL, ville et mobilité.
+4. **Extraction** : postes et dates (périodes fusionnées, stages comptés à moitié), compétences (dictionnaire de 344 concepts avec variantes, sigles sensibles à la casse, fautes de frappe légères, négations), diplômes ramenés au cadre européen (BEPC à doctorat, systèmes camerounais francophone et anglophone), langues avec niveau CECRL, ville et mobilité.
 5. **Note par exigence** : `similarité × preuve × récence × niveau`. La similarité vient du référentiel (même concept, parent, concept impliqué, proche) ; une compétence citée dans une expérience vaut plus qu'une compétence seulement listée ; une compétence ancienne perd de la valeur ; « notions » compte moins.
 6. **Note par critère** et **total** : compétences 45 %, expérience 20 %, proximité du contenu 12 %, formation 10 %, langues 8 %, localisation 5 %. Un critère sans information dans l'offre est retiré et les poids sont recalculés. L'expérience ne compte que les postes en rapport avec l'offre.
 7. **Garde-fou** : si les exigences obligatoires sont peu couvertes, la note est réduite. Une exigence éliminatoire non remplie rend le CV « non éligible », sans mettre la note à zéro.
@@ -164,12 +168,39 @@ Les retours serviront plus tard à régler les pondérations (LightGBM) sur des 
 
 Toutes les constantes sont dans `api/src/score/config.ts` (version `score-config.v1`, renvoyée avec chaque note et sur `GET /v1/scoring-config`).
 
+## Robustesse et vitesse
+
+Ce que l'API fait face aux fichiers difficiles :
+
+- chaque analyse tourne dans un fil isolé, avec une limite de temps et de mémoire ; un fichier piégé ou trop lourd est refusé sans bloquer les autres ;
+- PDF corrompu ou tronqué : refus propre (statut `erreur`, motif `corrompu`) ; une page abîmée est sautée, signalée, et baisse l'indice de confiance ;
+- texte blanc sur fond sombre (colonne latérale colorée) lu normalement ; texte invisible (même couleur que le fond, minuscule, hors page) écarté et signalé ;
+- en-têtes et pieds de page répétés retirés ; titres en lettres espacées (« E X P É R I E N C E ») recollés ;
+- texte au-delà de 120 000 caractères coupé et signalé ; dates hors 1950-2069 ignorées ;
+- expressions régulières bornées (un piège de 100 000 caractères est traité en quelques dizaines de millisecondes) ;
+- service Python absent, lent ou saturé : la note est quand même calculée, sans la partie sémantique, et la confiance l'indique.
+
+Vitesse mesurée avec `cd api && npm run bench` (machine de développement à 4 cœurs, 84 CV générés, sans service Python) :
+
+| Mesure | Résultat |
+|---|---|
+| Analyse d'un CV, médiane | 18 ms (lecture PDF 15 ms, extraction 3 ms, note 0,5 ms) |
+| Analyse d'un CV, 95 % des cas | 31 ms |
+| Lot de 200 CV, 4 fils | 2,1 s, environ 95 CV par seconde |
+| Extraction d'une offre, médiane | 4 ms |
+
+Bout en bout avec Docker (API + base + service Python en moteur lexical) : 0,1 à 0,35 s par CV noté, 42 CV envoyés et classés en environ 3 s. Les modèles BGE-M3, reranker et GLiNER n'ont pas pu être mesurés (voir Limites) : comptez nettement plus par CV sur processeur, ce qui justifie le cache des plongements et la file bornée.
+
+Objectifs retenus : moins de 100 ms d'analyse par CV hors modèles, au moins 50 CV par seconde sur 4 cœurs, et une note toujours rendue même si le service Python tombe.
+
 ## Tests
 
 ```bash
 cd api && npm test                       # unitaires + métamorphiques
 TEST_DATABASE_URL=postgres://user:mdp@localhost:5432/postgres npm test   # + tests de l'API avec une base jetable
 cd inference && pip install -r requirements-dev.txt && pytest -q
+FUZZ_RUNS=500 npm test -- fuzz         # PDF abîmés au hasard (60 cas par défaut)
+npm run bench                            # mesures de vitesse
 npm run gen:samples                      # 7 offres et 21 CV PDF d'exemple dans api/samples/
 ```
 
@@ -188,7 +219,7 @@ Faute de données annotées, le score est vérifié sur des CV générés (7 mé
 ## Limites connues
 
 - Les pondérations sont réglées à la main et provisoires, comme les seuils des appréciations (85, 70, 50). Elles seront à revoir avec de vrais CV et les retours d'usage.
-- Les modèles BGE-M3, reranker et GLiNER sont branchés mais n'ont pas pu être essayés dans l'environnement de développement ; les tests utilisent le moteur lexical. Les bornes de recalage des similarités (0,55 et 0,85) sont à vérifier sur de vrais CV.
+- Les modèles BGE-M3, reranker et GLiNER sont branchés mais n'ont pas pu être téléchargés ni essayés dans l'environnement de développement, et l'image Docker avec modèles (`INSTALL_MODELS=1`) n'a pas pu y être construite ; leur vitesse et leur effet sur les notes restent à mesurer. Les tests et les mesures utilisent le moteur lexical. Les bornes de recalage des similarités (0,55 et 0,85) sont à vérifier sur de vrais CV.
 - Le référentiel couvre surtout l'informatique, la finance, les RH, le commercial et la logistique. Il s'enrichit dans `api/src/knowledge/skills.ts`.
 - L'extraction d'offres et de CV vise le français, avec une bonne partie des formulations anglaises.
 - File d'attente en mémoire et fichiers sur disque : un seul processus d'API. pgvector, une file Redis et un stockage objet viendront avec la montée en charge.
