@@ -2,7 +2,7 @@
 
 Une API qui note un CV face à une offre d'emploi, sur 100, avec le détail critère par critère et les passages du CV qui justifient chaque point. Aucun LLM : des règles, un dictionnaire de compétences, des formules déterministes et, en option, des modèles d'encodage (BGE-M3, reranker, GLiNER) servis par un petit service Python.
 
-Ce MVP traite les **CV PDF à texte sélectionnable** de bonne qualité (une ou deux colonnes). Word, ODT et RTF (phase 2) puis les CV scannés avec OCR (phase 3) ont leur place prévue : l'API les reconnaît et répond aujourd'hui `415` avec le code `format_phase_2` ou `format_phase_3`.
+L'API lit les **CV PDF à texte sélectionnable** (une ou deux colonnes) et, depuis la phase 2, les CV **Word (.docx), OpenDocument (.odt) et RTF**, ainsi que le texte brut. L'ancien format Word `.doc` répond `415` avec le code `format_phase_2`, et les images et CV scannés (OCR, phase 3) `415` avec `format_phase_3`.
 
 ## Contenu
 
@@ -157,16 +157,18 @@ Les retours serviront plus tard à régler les pondérations (LightGBM) sur des 
 
 ## Comment la note est calculée
 
-1. **Lecture du PDF** (pdf.js) : texte avec positions et polices, détection des colonnes, ordre de lecture. Le texte caché (blanc sur blanc, taille minuscule, hors page) est écarté et signalé.
+1. **Lecture du fichier** : pour un PDF (pdf.js), texte avec positions et polices, détection des colonnes, ordre de lecture ; pour Word, ODT et RTF, lecture directe du contenu (paragraphes, tableaux, titres) par des lecteurs maison sans dépendance. Dans tous les cas, le texte caché (blanc sur blanc, masqué, taille minuscule, hors page) est écarté et signalé.
 2. **Découpage en rubriques** (profil, expérience, formation, compétences, langues...) par les titres.
 3. **Masquage** : nom, e-mail, téléphone, date de naissance, état civil, photo et genre grammatical sont retirés avant le calcul. Le nom et le genre ne changent donc pas la note (vérifié par les tests).
-4. **Extraction** : postes et dates (périodes fusionnées, stages comptés à moitié), compétences (dictionnaire de 344 concepts avec variantes, sigles sensibles à la casse, fautes de frappe légères, négations), diplômes ramenés au cadre européen (BEPC à doctorat, systèmes camerounais francophone et anglophone), langues avec niveau CECRL, ville et mobilité.
+4. **Extraction** : postes et dates (périodes fusionnées, stages comptés à moitié, plages de mois « janvier – juin 2020 », durées « 6 mois (2020) », période coupée sur deux lignes), compétences (dictionnaire de 344 concepts avec variantes, sigles sensibles à la casse, fautes de frappe légères, négations), diplômes ramenés au cadre européen (BEPC à doctorat, systèmes camerounais francophone et anglophone), langues avec niveau CECRL, ville et mobilité.
 5. **Note par exigence** : `similarité × preuve × récence × niveau`. La similarité vient du référentiel (même concept, parent, concept impliqué, proche) ; une compétence citée dans une expérience vaut plus qu'une compétence seulement listée ; une compétence ancienne perd de la valeur ; « notions » compte moins.
 6. **Note par critère** et **total** : compétences 45 %, expérience 20 %, proximité du contenu 12 %, formation 10 %, langues 8 %, localisation 5 %. Un critère sans information dans l'offre est retiré et les poids sont recalculés. L'expérience ne compte que les postes en rapport avec l'offre.
 7. **Garde-fou** : si les exigences obligatoires sont peu couvertes, la note est réduite. Une exigence éliminatoire non remplie rend le CV « non éligible », sans mettre la note à zéro.
 8. **Proximité du contenu** : plongements BGE-M3 entre les phrases de l'offre et les passages rédigés du CV (pas la liste de compétences, déjà comptée), plus un recouvrement de termes. Sans service Python, seul le recouvrement de termes est utilisé.
 
-Toutes les constantes sont dans `api/src/score/config.ts` (version `score-config.v1`, renvoyée avec chaque note et sur `GET /v1/scoring-config`).
+9. **Classement** : les CV sont rangés par note ; deux notes à moins d'un point près (même entier après arrondi) sont départagées par l'expérience en rapport avec le poste et les années de pratique des compétences obligatoires (champ `tieBreak` de chaque résultat). Sous un point, l'écart tient surtout à la mise en page et au bruit de la proximité de contenu.
+
+Toutes les constantes sont dans `api/src/score/config.ts` (version `score-config.v1.1`, renvoyée avec chaque note et sur `GET /v1/scoring-config`).
 
 ## Robustesse et vitesse
 
@@ -177,6 +179,8 @@ Ce que l'API fait face aux fichiers difficiles :
 - texte blanc sur fond sombre (colonne latérale colorée) lu normalement ; texte invisible (même couleur que le fond, minuscule, hors page) écarté et signalé ;
 - en-têtes et pieds de page répétés retirés ; titres en lettres espacées (« E X P É R I E N C E ») recollés ;
 - texte au-delà de 120 000 caractères coupé et signalé ; dates hors 1950-2069 ignorées ;
+- Word et ODT : archive lue avec des bornes (16 Mo décompressés par partie, 40 Mo par archive, entrées chiffrées et noms en double refusés), XML sans DTD ni entités externes, au plus 500 000 nœuds et 256 niveaux ; les bombes de décompression et les XML piégés sont refusés en moins d'une seconde ;
+- RTF : profondeur d'accolades bornée à 300, texte masqué (`\v`) et polices minuscules écartés ;
 - expressions régulières bornées (un piège de 100 000 caractères est traité en quelques dizaines de millisecondes) ;
 - service Python absent, lent ou saturé : la note est quand même calculée, sans la partie sémantique, et la confiance l'indique.
 
@@ -184,10 +188,11 @@ Vitesse mesurée avec `cd api && npm run bench` (machine de développement à 4 
 
 | Mesure | Résultat |
 |---|---|
-| Analyse d'un CV, médiane | 18 ms (lecture PDF 15 ms, extraction 3 ms, note 0,5 ms) |
-| Analyse d'un CV, 95 % des cas | 31 ms |
-| Lot de 200 CV, 4 fils | 2,1 s, environ 95 CV par seconde |
-| Extraction d'une offre, médiane | 4 ms |
+| Analyse d'un CV PDF, médiane | 19 ms (lecture PDF 16 ms, extraction 2,5 ms, note 0,6 ms) |
+| Analyse d'un CV PDF, 95 % des cas | 26 ms |
+| CV Word, ODT ou RTF, de la lecture à la note, médiane | 3 à 4 ms (95 % des cas : 4 à 5 ms) |
+| Lot de 200 CV PDF, 4 fils | 1,8 s, environ 114 CV par seconde |
+| Extraction d'une offre, médiane | 3,5 ms |
 
 Bout en bout avec Docker (API + base + service Python en moteur lexical) : 0,1 à 0,35 s par CV noté, 42 CV envoyés et classés en environ 3 s. Les modèles BGE-M3, reranker et GLiNER n'ont pas pu être mesurés (voir Limites) : comptez nettement plus par CV sur processeur, ce qui justifie le cache des plongements et la file bornée.
 
@@ -201,10 +206,11 @@ TEST_DATABASE_URL=postgres://user:mdp@localhost:5432/postgres npm test   # + tes
 cd inference && pip install -r requirements-dev.txt && pytest -q
 FUZZ_RUNS=500 npm test -- fuzz         # PDF abîmés au hasard (60 cas par défaut)
 npm run bench                            # mesures de vitesse
+npm run bench:ranking                    # qualité du classement sur un vivier de CV générés
 npm run gen:samples                      # 7 offres et 21 CV PDF d'exemple dans api/samples/
 ```
 
-Faute de données annotées, le score est vérifié sur des CV générés (7 métiers × 3 niveaux, 3 mises en page) :
+Faute de données annotées, le score est vérifié sur des CV générés (7 métiers × 3 niveaux, plusieurs mises en page, en PDF, Word, ODT et RTF) :
 
 - chaque CV fort a sa meilleure note sur sa propre offre, avec au moins 30 points d'écart ;
 - même métier > métier voisin > métier éloigné ;
@@ -214,7 +220,18 @@ Faute de données annotées, le score est vérifié sur des CV générés (7 mé
 - texte caché : aucun effet ;
 - compétence non demandée : aucun effet ; compétence ajoutée : jamais de baisse ;
 - bourrage de mots-clés : rapporte bien moins qu'une vraie expérience ;
-- note toujours entre 0 et 100 (tests de propriétés aléatoires).
+- note toujours entre 0 et 100 (tests de propriétés aléatoires) ;
+- même CV en PDF, Word, ODT ou RTF : à 3 points près ;
+- Word, ODT et RTF abîmés ou piégés (archive tronquée, bombe de décompression, XML à entités, imbrication extrême) : refus propre et rapide.
+
+Classement (`npm run bench:ranking`) : un vivier de 168 CV (7 métiers, 3 niveaux, 2 genres, 5 formats, avec des variations neutres : ordre des puces et des postes, centres d'intérêt) est classé pour chacune des 7 offres. Pertinence attendue : CV fort du métier 3, moyen 2, faible 1, fort d'un métier voisin 0,5, le reste 0. Résultats actuels :
+
+| Moteur | NDCG@10 | Paires bien ordonnées | CV fort du bon métier en tête |
+|---|---|---|---|
+| Lexical (sans modèle) | 1,000 | 97,9 % | 7 offres sur 7 |
+| Similarité de test (trigrammes) | 0,982 | 97,8 % | 7 offres sur 7 |
+
+Les paires mal ordonnées restantes opposent surtout un CV faible du métier (note autour de 15) à un CV fort d'un autre métier (autour de 30) : les deux sont loin de l'offre, et cet ordre se discute. Ces pertinences sont des hypothèses de conception, pas un jugement de recruteur.
 
 ## Limites connues
 
@@ -223,4 +240,5 @@ Faute de données annotées, le score est vérifié sur des CV générés (7 mé
 - Le référentiel couvre surtout l'informatique, la finance, les RH, le commercial et la logistique. Il s'enrichit dans `api/src/knowledge/skills.ts`.
 - L'extraction d'offres et de CV vise le français, avec une bonne partie des formulations anglaises.
 - File d'attente en mémoire et fichiers sur disque : un seul processus d'API. pgvector, une file Redis et un stockage objet viendront avec la montée en charge.
-- Word, ODT, RTF et les CV scannés ne sont pas encore lus.
+- Les CV scannés (images, PDF sans texte) ne sont pas encore lus (OCR en phase 3), ni l'ancien format Word `.doc`.
+- Word, ODT et RTF ont été vérifiés sur des fichiers générés pour les tests ; des fichiers produits par d'autres logiciels (versions de Word, LibreOffice, Google Docs, WPS) restent à essayer.

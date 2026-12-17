@@ -12,7 +12,7 @@ import { findPlace } from "./sensitive.js";
 import { findSkillMentions } from "./skills.js";
 import { detectLanguage, fold, sentences, type Span } from "./text.js";
 
-export const OFFER_EXTRACTOR_VERSION = "offer-extract-1.0.0";
+export const OFFER_EXTRACTOR_VERSION = "offer-extract-1.1.0";
 
 type Rubric = "titre" | "obligatoire" | "souhaitee" | "profil" | "missions" | "infos" | "hors_sujet";
 
@@ -73,6 +73,9 @@ function normHeading(line: string): string {
 }
 
 function rubricOf(line: string): Rubric | null {
+  // « Expérience : 2 ans minimum » est une exigence écrite sur une ligne, pas un titre de rubrique.
+  const body = line.replace(/^[\s\d.)•▪●◦■\-–—*#|]+/, "");
+  if (/:\s*\S{2,}/.test(body) || /\d/.test(body) || (/[.;]\s*$/.test(body) && body.split(/\s+/).length > 3)) return null;
   const n = normHeading(line);
   if (!n || n.split(" ").length > 7) return null;
   for (const { key, kind } of RUBRIC_INDEX) if (n === key) return kind;
@@ -177,6 +180,8 @@ const YEARS_PATTERNS: RegExp[] = [
   /(?:au moins|minimum|min\.?|plus de|at least|over|more than)\s*(\d{1,2}|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|one|two|three|four|five|seven|eight|nine|ten)\s*\(?\d*\)?\s*(?:ans?|annees?|years?)/,
   /(\d{1,2}|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|one|two|three|four|five|seven|eight|nine|ten)\s*\(?\d*\)?\s*\+?\s*(?:ans?|annees?|years?)\s*(?:minimum|au moins|ou plus|or more|\+)?\s*(?:d'|of|en|de)?\s*(?:experience|exp\b|pratique)/,
   /(?:experience|exp\.?)\s*(?:professionnelle\s*)?(?:de|d'au moins|minimum|of|:)\s*(\d{1,2}|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s*(?:ans?|annees?|years?)/,
+  // « Expérience confirmée (plus de 7 ans) », « Expérience : 2 ans minimum ».
+  /(?:experience|exp\.?)[^.;\d]{0,40}?(?:plus de|au moins|minimum|>|\+)?\s*(\d{1,2}|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s*\+?\s*(?:ans?|annees?|years?)/,
 ];
 
 /** Retire les puces et tirets de début de ligne d'un libellé. */

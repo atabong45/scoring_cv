@@ -4,7 +4,7 @@ import type { Db } from "../db/pool.js";
 import { AppError, notFound } from "../errors.js";
 import type { InferenceClient } from "../inference/client.js";
 import { scoreMatch, type ScoreResult } from "../score/score.js";
-import { SCORE_CONFIG_VERSION } from "../score/config.js";
+import { SCORE_CONFIG, SCORE_CONFIG_VERSION } from "../score/config.js";
 import type { DocumentService } from "./documents.js";
 import type { OfferService } from "./offers.js";
 import type { TaskQueue } from "./queue.js";
@@ -103,8 +103,8 @@ export class MatchingService {
       `SELECT m.id, m.document_id, d.candidate_id, c.external_ref AS candidate_ref, m.status, m.score, m.confidence, m.result->>'band' AS band,
               m.result->'strengths' AS strengths, m.result->'gaps' AS gaps, m.result->'eligibility'->'reasons' AS reasons
          FROM match m JOIN document d ON d.id = m.document_id LEFT JOIN candidate c ON c.id = d.candidate_id
-        WHERE m.run_id = $1 ORDER BY m.status = 'ok' DESC, m.score DESC NULLS LAST LIMIT $2`,
-      [runId, limit],
+        WHERE m.run_id = $1 ORDER BY m.status = 'ok' DESC, round(m.score::numeric / $3) DESC NULLS LAST, (m.result->'tieBreak'->>'value')::float8 DESC NULLS LAST, m.score DESC NULLS LAST, m.created_at, m.id LIMIT $2`,
+      [runId, limit, SCORE_CONFIG.rankBandPoints],
     );
     return {
       id: run.id,

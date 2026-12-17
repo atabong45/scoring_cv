@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "gen:samples": "tsx test/generator/write-samples.ts",
     "migrate:dev": "tsx src/db/migrate.ts",
-    "bench": "tsx bench/bench.ts"
+    "bench": "tsx bench/bench.ts",
+    "bench:ranking": "tsx bench/ranking.ts"
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.10",

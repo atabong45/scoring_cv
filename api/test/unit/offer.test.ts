@@ -63,3 +63,24 @@ describe("extraction de l'offre", () => {
     }
   });
 });
+
+describe("années d'expérience demandées", () => {
+  const exp = (line: string) => extractOffer(`Développeur\n\nProfil recherché\n${line}\n`).offer.experience;
+  it.each([
+    ["Vous justifiez d'une expérience de 3 à 5 ans en développement Java.", { minYears: 3, maxYears: 5 }],
+    ["Minimum 5 ans d'expérience professionnelle.", { minYears: 5 }],
+    ["Bac+5 avec au moins trois (3) années d'expérience dans un poste similaire.", { minYears: 3 }],
+    ["5+ years of experience with Python.", { minYears: 5 }],
+    ["Junior accepté, 0-2 ans d'expérience.", { minYears: 0, maxYears: 2 }],
+    // Lignes qui commencent comme un titre de rubrique mais portent l'exigence.
+    ["Expérience : 2 ans minimum.", { minYears: 2 }],
+    ["Expérience confirmée (plus de 7 ans) en comptabilité.", { minYears: 7 }],
+  ])("%s", (line, expected) => {
+    expect(exp(line)).toEqual(expected);
+  });
+
+  it("un vrai titre de rubrique « Expérience » reste un titre", () => {
+    const o = extractOffer("Comptable\n\nExpérience\nAu moins 4 ans d’expérience en cabinet.\n\nCompétences\nSage, SYSCOHADA\n").offer;
+    expect(o.experience).toEqual({ minYears: 4 });
+  });
+});

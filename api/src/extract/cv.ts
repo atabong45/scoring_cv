@@ -4,14 +4,14 @@
 import type { CvEducation, CvJob, CvLanguage, CvProfile, CvSkill, DocumentModel, Evidence, Line, Section, SectionKind } from "../domain/types.js";
 import { detectSections, sectionAt } from "../ingest/sections.js";
 import { SKILL_BY_ID } from "../knowledge/skills.js";
-import { DEGREE_RULES, SCOLARITE_MASTER_FALSE } from "../knowledge/tables.js";
-import { findPeriods, findSingleDates, mergedYears, subtractIntervals, type Period } from "./dates.js";
+import { CITIES, COUNTRIES, DEGREE_RULES, SCOLARITE_MASTER_FALSE } from "../knowledge/tables.js";
+import { findPeriods, findSingleDates, mergedYears, splitPeriod, subtractIntervals, type Period } from "./dates.js";
 import { findLanguages } from "./languages.js";
 import { maskDocument } from "./sensitive.js";
 import { findSkillMentions } from "./skills.js";
 import { detectLanguage, fold, sentences } from "./text.js";
 
-export const CV_EXTRACTOR_VERSION = "cv-extract-1.0.0";
+export const CV_EXTRACTOR_VERSION = "cv-extract-1.1.0";
 
 export const INTERNSHIP_RE = /\b(stage|stagiaire|intern|internship|alternance|alternant|apprenti|apprentissage|trainee|work-study|attache de recherche stagiaire)\b/;
 const BULLET_RE = /^\s*[•▪●◦■\-–*>✓✔➢➤►]\s*/;
@@ -97,6 +97,16 @@ function extractJobs(lines: Line[], text: string, ref: number, project: boolean)
     const ps = findPeriods(l.text).filter((p) => p.start <= ref + 0.1);
     return ps[0] ?? null;
   });
+  // Période coupée sur deux lignes : la seconde ligne fait partie de la date, pas de l'intitulé.
+  const consumed = new Set<number>();
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (periods[i] || periods[i + 1] || consumed.has(i)) continue;
+    const p = splitPeriod(lines[i]!.text, lines[i + 1]!.text);
+    if (p && p.start <= ref + 0.1) {
+      periods[i] = p;
+      consumed.add(i + 1);
+    }
+  }
   const anchors = periods.map((p, i) => (p ? i : -1)).filter((i) => i >= 0);
   const jobs: CvJob[] = [];
   const blockStarts: number[] = [];
@@ -108,7 +118,7 @@ function extractJobs(lines: Line[], text: string, ref: number, project: boolean)
     const rest = (anchorLine.text.slice(0, period.index) + " " + anchorLine.text.slice(period.index + period.length)).replace(/[|()\-–—,:]+\s*$/g, "").trim();
     for (let i = a - 1; i > prevAnchor && header.length < 2; i--) {
       const l = lines[i]!;
-      if (isBullet(l) || periods[i] || words(l.text) > 12 || /[.;]$/.test(l.text.trim())) break;
+      if (consumed.has(i) || isBullet(l) || periods[i] || words(l.text) > 12 || /[.;]$/.test(l.text.trim())) break;
       // Deux lignes appartiennent au même bloc si elles sont proches verticalement et sur la même page.
       if (l.page !== anchorLine.page || l.column !== anchorLine.column) break;
       header.unshift(i);
@@ -116,6 +126,7 @@ function extractJobs(lines: Line[], text: string, ref: number, project: boolean)
     let forward: number[] = [];
     if (header.length === 0 && words(rest) < 2) {
       for (let i = a + 1; i < lines.length && forward.length < 2; i++) {
+        if (consumed.has(i)) continue;
         const l = lines[i]!;
         if (isBullet(l) || periods[i] || words(l.text) > 12) break;
         forward.push(i);
@@ -255,9 +266,40 @@ function lineAround(text: string, start: number, end: number): string {
 
 const PASSAGE_KINDS = new Set<SectionKind>(["summary", "experience", "projects", "skills", "education", "certifications", "header", "volunteer", "other"]);
 
+const PLACE_WORDS = new Set([...CITIES, ...COUNTRIES].flatMap((p) => p.aliases));
+
+/**
+ * En-tête du CV : seul le titre (« Data Analyst ») sert à la proximité de contenu. Le lieu, les
+ * coordonnées masquées et l'état civil n'y ont pas leur place : sinon un CV dont l'en-tête porte
+ * la ville de l'offre gagnerait des points de « contenu » qu'un autre, même ville en colonne, n'a pas.
+ */
+function headerTitleLines(text: string, sec: Section): Evidence[] {
+  const out: Evidence[] = [];
+  let pos = sec.start;
+  for (const raw of text.slice(sec.start, sec.end).split("\n")) {
+    const start = pos;
+    pos += raw.length + 1;
+    const pieces = raw.split(/\s*[|·•]\s*/).map((t) => t.trim()).filter(Boolean);
+    const kept = pieces.filter((t) => {
+      const f = fold(t);
+      // Un chiffre isolé reste permis (« Commercial B2B », « Développeur Web 3 ») ; une suite de chiffres
+      // signale une date, un téléphone ou une adresse.
+      if (/\d{3,}|\d[\/.-]\d|\[[A-Z_]+\]|@/.test(t) || t.split(/\s+/).length > 8) return false;
+      const words = f.split(/[^a-z'-]+/).filter(Boolean);
+      return words.length > 0 && !words.every((w) => PLACE_WORDS.has(w) || w.length <= 2);
+    });
+    if (kept.length) out.push({ text: kept.join(" "), start, end: start + raw.length, section: "header" });
+  }
+  return out.slice(0, 3);
+}
+
 function buildPassages(text: string, sections: Section[]): Evidence[] {
   const out: Evidence[] = [];
   for (const sec of sections) {
+    if (sec.kind === "header") {
+      out.push(...headerTitleLines(text, sec));
+      continue;
+    }
     if (!PASSAGE_KINDS.has(sec.kind)) continue;
     const body = text.slice(sec.start, sec.end);
     // Les lignes courtes successives (listes de compétences) sont regroupées pour garder du contexte.
@@ -274,5 +316,6 @@ function buildPassages(text: string, sections: Section[]): Evidence[] {
     }
     if (buf) out.push(buf);
   }
-  return out.filter((p) => p.text.length >= 15).slice(0, 200);
+  // Le titre du CV (« Data Analyst ») est court mais très parlant : on le garde même seul.
+  return out.filter((p) => p.text.trim().length >= (p.section === "header" ? 5 : 15)).slice(0, 200);
 }

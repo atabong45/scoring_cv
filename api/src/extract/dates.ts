@@ -42,6 +42,17 @@ const SINGLE_RE = new RegExp(`\\b(${ONE_DATE})\\b`, "g");
 // « 03/19 - 06/21 » : mois et année sur deux chiffres, admis seulement en période complète.
 const SHORT_RANGE_RE = new RegExp(`\\b((?:0[1-9]|1[0-2])\\/\\d{2})${SEP}((?:0[1-9]|1[0-2])\\/\\d{2}|${PRESENT})(?![\\d/])`, "g");
 
+// « janvier – juin 2020 », « de mars à septembre 2022 », « Nov. - Fév. 2021 » : deux mois, une année.
+const MONTH_RANGE_RE = new RegExp(
+  `(?:\\b(?:de|du|from|between|entre)\\s+)?\\b(?:${DAY}\\s+)?(${MONTH_ALT})\\.?${SEP}(?:${DAY}\\s+)?(${MONTH_ALT})\\.?\\s*(?:de\\s+)?(${YEAR})(?!\\d)`,
+  "g",
+);
+// « stage de 6 mois (2020) », « 3 months, 2021 », « 2019 (4 mois) » : une durée et une année.
+const DURATION_RE = new RegExp(
+  `\\b(\\d{1,2})\\s*(?:mois|months?)\\b[^\\n\\d]{0,25}?\\(?(${YEAR})\\)?(?!\\d)|\\b(${YEAR})\\)?[^\\n\\d]{0,12}?\\(?\\s*(\\d{1,2})\\s*(?:mois|months?)\\b`,
+  "g",
+);
+
 export interface Period {
   start: number;
   /** null = en cours. */
@@ -161,6 +172,31 @@ export function findPeriods(text: string): Period[] {
     out.push({ start: start.value, end: end ? end.value : null, index: idx, length: m[0].length, text: text.slice(idx, idx + m[0].length), precision: "mois" });
     taken.push([idx, idx + m[0].length]);
   }
+  for (const m of f.matchAll(MONTH_RANGE_RE)) {
+    const idx = m.index ?? 0;
+    if (overlaps(idx, idx + m[0].length)) continue;
+    const m1 = monthOf(m[1]!);
+    const m2 = monthOf(m[2]!);
+    const y = Number(m[3]);
+    if (!m1 || !m2) continue;
+    // « novembre – février 2021 » : le premier mois est de l'année précédente.
+    const start = monthValue(m1 > m2 ? y - 1 : y, m1, "start");
+    const end = monthValue(y, m2, "end");
+    if (start < MIN_YEAR) continue;
+    out.push({ start, end, index: idx, length: m[0].length, text: text.slice(idx, idx + m[0].length), precision: "mois" });
+    taken.push([idx, idx + m[0].length]);
+  }
+  for (const m of f.matchAll(DURATION_RE)) {
+    const idx = m.index ?? 0;
+    if (overlaps(idx, idx + m[0].length)) continue;
+    const months = Number(m[1] ?? m[4]);
+    const year = Number(m[2] ?? m[3]);
+    if (!(months >= 1 && months <= 36)) continue;
+    // Seule l'année est connue : la durée est centrée sur le milieu de l'année.
+    const start = year + 0.5 - months / 24;
+    out.push({ start, end: start + months / 12, index: idx, length: m[0].length, text: text.slice(idx, idx + m[0].length), precision: "annee" });
+    taken.push([idx, idx + m[0].length]);
+  }
   for (const m of f.matchAll(SINCE_RE)) {
     const idx = m.index ?? 0;
     if (overlaps(idx, idx + m[0].length)) continue;
@@ -170,6 +206,21 @@ export function findPeriods(text: string): Period[] {
     taken.push([idx, idx + m[0].length]);
   }
   return out.sort((a, b) => a.index - b.index);
+}
+
+const LONE_START_RE = new RegExp(`^\\s*(?:(?:de|du|from|depuis|since)\\s+)?(${ONE_DATE})\\s*(?:-|–|—|a|au|to|>|→)?\\s*$`);
+const LONE_END_RE = new RegExp(`^\\s*(?:-|–|—|a|au|to|until|jusqu'(?:a|au|en)|>|→)?\\s*(${ONE_DATE}|${PRESENT})\\s*$`);
+
+/**
+ * Période coupée sur deux lignes (« Janvier 2019 » puis « Mars 2021 », fréquent dans les colonnes
+ * de dates étroites) : la période complète, ou null si les deux lignes ne sont pas que des dates.
+ */
+export function splitPeriod(first: string, second: string): Period | null {
+  const a = LONE_START_RE.exec(fold(first));
+  const b = LONE_END_RE.exec(fold(second));
+  if (!a || !b) return null;
+  const p = findPeriods(`${a[1]} - ${b[1]}`)[0];
+  return p ? { ...p, index: 0, length: first.length, text: `${first.trim()} - ${second.trim()}` } : null;
 }
 
 /** Dates isolées (année d'obtention d'un diplôme par exemple). */

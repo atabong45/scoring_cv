@@ -72,6 +72,12 @@ export interface ScoreResult {
   gaps: string[];
   semanticUsed: boolean;
   semanticModel?: string;
+  /**
+   * Départage entre notes égales (0 à 1) : années d'expérience en rapport avec le poste et
+   * années de pratique des compétences demandées, au-delà de ce que l'offre exige. Ne change
+   * pas la note : sert seulement à ordonner deux CV de même note dans un classement.
+   */
+  tieBreak: { value: number; note: string };
 }
 
 const C = SCORE_CONFIG;
@@ -230,6 +236,7 @@ export async function scoreMatch(input: ScoreInput): Promise<ScoreResult> {
       strengths: [],
       gaps: [],
       semanticUsed: false,
+      tieBreak: { value: 0, note: "CV illisible." },
     };
   }
 
@@ -271,6 +278,7 @@ export async function scoreMatch(input: ScoreInput): Promise<ScoreResult> {
   const add = (r: Omit<RequirementResult, "criterion" | "pointsLost">, criterion: CriterionKey) => results.push({ ...r, criterion, pointsLost: 0 });
   const baseOf = (req: Requirement) => ({ key: req.key, type: req.type, label: req.label, importance: req.importance, eliminatory: req.eliminatory, weight: req.weight });
 
+  let relevantYears: number | undefined;
   for (const req of reqs) {
     switch (req.type) {
       case "competence": {
@@ -283,6 +291,7 @@ export async function scoreMatch(input: ScoreInput): Promise<ScoreResult> {
         if (need <= 0) break;
         const rel = relevantExperience(req, offer, cv);
         const y = rel.years;
+        relevantYears = Math.max(relevantYears ?? 0, y);
         const m = y >= need ? 1 : Math.pow(y / need, C.experienceExponent);
         const jobsEv = rel.jobs.slice(0, 3).map((j) => j.evidence);
         const other = cv.totalExperienceYears - y;
@@ -508,6 +517,17 @@ export async function scoreMatch(input: ScoreInput): Promise<ScoreResult> {
     .slice(0, 5)
     .map((r) => r.label);
 
+  // Départage : seulement entre notes de la même tranche de classement, donc sans effet sur la note elle-même.
+  const tbYears = relevantYears ?? cv.totalExperienceYears;
+  const skillYears = results
+    .filter((r) => r.criterion === "competences" && r.importance === "obligatoire" && r.matchedBy)
+    .map((r) => Math.min(10, cv.skills.find((x) => x.conceptId === r.matchedBy!.conceptId)?.years ?? 0));
+  const meanSkillYears = skillYears.length ? skillYears.reduce((a, b) => a + b, 0) / skillYears.length : 0;
+  const tieBreak = {
+    value: Math.round(1000 * (0.5 * Math.min(1, tbYears / 15) + 0.5 * Math.min(1, meanSkillYears / 10))) / 1000,
+    note: `${r1(tbYears)} an(s) d'expérience en rapport avec le poste, ${r1(meanSkillYears)} an(s) de pratique en moyenne des compétences obligatoires.`,
+  };
+
   return {
     configVersion: SCORE_CONFIG_VERSION,
     status: reasons.length ? "non_eligible" : "ok",
@@ -524,6 +544,7 @@ export async function scoreMatch(input: ScoreInput): Promise<ScoreResult> {
     gaps,
     semanticUsed: Boolean(sem),
     ...(sem?.model ? { semanticModel: sem.model } : {}),
+    tieBreak,
   };
 }
 
@@ -569,4 +590,17 @@ export function relevantExperience(req: Requirement, offer: StructuredOffer, cv:
   }
   const relevant = jobs.filter((x) => x.r >= C.oneSharedSkill).sort((a, b) => b.r - a.r).map((x) => x.j);
   return { years: Math.round(years * 100) / 100, jobs: relevant.length ? relevant : jobs.map((x) => x.j) };
+}
+
+/** Tranche de classement d'une note : deux notes de la même tranche sont départagées par l'expérience. */
+export function rankBand(score: number | null | undefined): number {
+  return score == null ? -1 : Math.round(score / SCORE_CONFIG.rankBandPoints);
+}
+
+/** Ordre de classement commun à l'API et à l'évaluation : tranche, départage, puis note exacte. */
+export function compareForRanking(
+  a: { score: number | null | undefined; tieBreak: number },
+  b: { score: number | null | undefined; tieBreak: number },
+): number {
+  return rankBand(b.score) - rankBand(a.score) || b.tieBreak - a.tieBreak || (b.score ?? -1) - (a.score ?? -1);
 }

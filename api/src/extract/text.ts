@@ -55,17 +55,46 @@ export interface Span {
 }
 
 /** Découpe en phrases ou en lignes de liste, en gardant les positions. */
+/**
+ * Découpe en phrases. Un retour à la ligne termine la phrase, sauf quand la ligne suivante
+ * commence par une minuscule et que la ligne ne finit pas par une ponctuation forte : c'est
+ * alors un simple retour à la ligne dû à une colonne étroite (« … avec la » / « statistique. »).
+ */
 export function sentences(text: string): Span[] {
   const out: Span[] = [];
-  const re = /[^\n.!?;•▪●◦■]+(?:[.!?;](?=\s|$)|(?=\n)|$)?/g;
-  for (const m of text.matchAll(re)) {
-    const raw = m[0];
+  const len = text.length;
+  let start = 0;
+  const push = (end: number) => {
+    const raw = text.slice(start, end);
     const lead = raw.length - raw.trimStart().length;
     const t = raw.trim();
-    if (t.length < 2) continue;
-    const start = (m.index ?? 0) + lead;
-    out.push({ text: t, start, end: start + t.length });
+    if (t.length >= 2) {
+      // Mot coupé en fin de ligne (« Scikit-⏎learn ») : recollé sans espace, trait d'union gardé.
+      const joined = t.replace(/(\p{L})-[ \t]*\n[ \t]*(?=\p{Ll})/gu, "$1-").replace(/[ \t]*\n[ \t]*/g, " ");
+      out.push({ text: joined, start: start + lead, end: start + lead + t.length });
+    }
+  };
+  for (let i = 0; i < len; i++) {
+    const c = text[i]!;
+    if ((c === "." || c === "!" || c === "?" || c === ";") && (i + 1 === len || /\s/.test(text[i + 1]!))) {
+      push(i + 1);
+      start = i + 1;
+    } else if ("•▪●◦■".includes(c)) {
+      push(i);
+      start = i + 1;
+    } else if (c === "\n") {
+      let p = i - 1;
+      while (p >= start && (text[p] === " " || text[p] === "\t")) p--;
+      let q = i + 1;
+      while (q < len && (text[q] === " " || text[q] === "\t")) q++;
+      const soft = p >= start && !/[.:;!?]/.test(text[p]!) && q < len && /\p{Ll}/u.test(text[q]!);
+      if (!soft) {
+        push(i);
+        start = i + 1;
+      }
+    }
   }
+  push(len);
   return out;
 }
 

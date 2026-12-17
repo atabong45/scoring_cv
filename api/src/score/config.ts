@@ -1,7 +1,7 @@
 // Réglages de la V1 : pondérations fixées à la main (aucune donnée annotée), versionnées.
 // Changer une valeur = nouvelle version de configuration, pour que deux scores restent comparables.
 
-export const SCORE_CONFIG_VERSION = "score-config.v1";
+export const SCORE_CONFIG_VERSION = "score-config.v1.1";
 
 export type CriterionKey = "competences" | "experience" | "semantique" | "formation" | "langues" | "localisation";
 
@@ -17,6 +17,9 @@ export const SCORE_CONFIG = {
   } satisfies Record<CriterionKey, number>,
   /** Part des exigences obligatoires et souhaitées dans le sous-score compétences. */
   requiredShare: 0.75,
+  /** Classement : deux notes à moins d'un point près (arrondies au même entier) sont traitées comme égales
+   *  et départagées par l'expérience ; en dessous de ce seuil, l'écart tient surtout au bruit de mise en page. */
+  rankBandPoints: 1,
   /** Similarité entre concepts du référentiel. */
   conceptSim: { same: 1, childOfRequired: 0.8, impliesRequired: 0.8, parentOfRequired: 0.5, related: 0.5 },
   /** Recalibrage du cosinus : en dessous de lo → 0, au-dessus de hi → 1 (dépend du modèle). */
