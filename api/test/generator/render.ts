@@ -176,7 +176,8 @@ export function renderCvPdf(spec: CvSpec, opts: RenderOptions = {}): Promise<Uin
   }
 
   if (opts.hiddenText) {
-    doc.font("Helvetica").fontSize(8).fillColor("#FFFFFF").text(opts.hiddenText, 40, doc.page.height - 120, { width: pageW - 80 });
+    // Moitié droite de la page : zone blanche dans toutes les mises en page (la barre foncée est à gauche).
+    doc.font("Helvetica").fontSize(8).fillColor("#FFFFFF").text(opts.hiddenText, doc.page.width / 2, doc.page.height - 120, { width: pageW / 2 - 40 });
     doc.fillColor("#000000");
   }
   if (opts.tinyText) {

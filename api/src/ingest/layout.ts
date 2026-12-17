@@ -12,6 +12,13 @@ export interface PageLines {
   lines: Omit<Line, "start" | "end">[];
 }
 
+/**
+ * Au-delà, le texte n'est pas analysé (un CV dense de 10 pages fait environ 40 000 caractères).
+ * Borne le temps d'extraction quel que soit le document reçu.
+ */
+export const MAX_TEXT_CHARS = 120_000;
+const TRUNCATED_REASON = `texte tronqué à ${MAX_TEXT_CHARS} caractères (document anormalement long)`;
+
 export function buildDocumentModel(raw: RawPdf): DocumentModel {
   const hiddenText: HiddenText[] = [];
   const pages: PageLines[] = [];
@@ -30,8 +37,13 @@ export function buildDocumentModel(raw: RawPdf): DocumentModel {
 
   const lines: Line[] = [];
   let text = "";
-  for (const p of pages) {
+  let truncated = false;
+  outer: for (const p of pages) {
     for (const l of p.lines) {
+      if (text.length + l.text.length > MAX_TEXT_CHARS) {
+        truncated = true;
+        break outer;
+      }
       const start = text.length;
       text += l.text;
       lines.push({ ...l, start, end: text.length });
@@ -40,6 +52,11 @@ export function buildDocumentModel(raw: RawPdf): DocumentModel {
   }
   const quality = assessQuality(text, raw.pages.length, hiddenText);
   if (removed > 0) quality.reasons.push(`${removed} ligne(s) d'en-tête, de pied de page ou de numéro de page retirée(s)`);
+  if (truncated) quality.reasons.push(TRUNCATED_REASON);
+  if (raw.failedPages?.length) {
+    quality.score = Math.max(0, quality.score - 0.3 * (raw.failedPages.length / raw.pages.length));
+    quality.reasons.push(`page(s) abîmée(s) non lue(s) : ${raw.failedPages.join(", ")}`);
+  }
   return {
     format: "pdf",
     pageCount: raw.pages.length,
@@ -54,7 +71,9 @@ export function buildDocumentModel(raw: RawPdf): DocumentModel {
 
 /** Document déjà en texte (offre collée, fichier .txt) : une ligne par ligne du texte. */
 export function documentFromText(input: string): DocumentModel {
-  const text = input.normalize("NFC").replace(/\r\n?/g, "\n");
+  const full = input.normalize("NFC").replace(/\r\n?/g, "\n");
+  const truncated = full.length > MAX_TEXT_CHARS;
+  const text = truncated ? full.slice(0, MAX_TEXT_CHARS) : full;
   const lines: Line[] = [];
   let pos = 0;
   for (const raw of text.split("\n")) {
@@ -70,7 +89,11 @@ export function documentFromText(input: string): DocumentModel {
     lines,
     text,
     hiddenText: [],
-    quality: { score: text.trim().length > 50 ? 1 : 0.3, reasons: text.trim().length > 50 ? [] : ["texte très court"], unreadable: text.trim().length === 0 },
+    quality: {
+      score: text.trim().length > 50 ? 1 : 0.3,
+      reasons: [...(text.trim().length > 50 ? [] : ["texte très court"]), ...(truncated ? [TRUNCATED_REASON] : [])],
+      unreadable: text.trim().length === 0,
+    },
     readerVersion: "text-1.0.0",
   };
 }

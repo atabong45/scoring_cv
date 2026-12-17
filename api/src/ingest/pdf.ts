@@ -10,6 +10,8 @@ const require = createRequire(import.meta.url);
 
 export interface RawPdf {
   pages: { width: number; height: number; items: TextItem[] }[];
+  /** Pages abîmées qui n'ont pas pu être lues (numéros à partir de 1) ; le reste du document est gardé. */
+  failedPages?: number[];
 }
 
 export class PdfReadError extends Error {
@@ -55,72 +57,86 @@ export async function readPdf(data: Uint8Array, opts: { maxPages?: number } = {}
 
   const ops = pdfjs.OPS;
   const pages: RawPdf["pages"] = [];
+  const failedPages: number[] = [];
   try {
     for (let n = 1; n <= doc.numPages; n++) {
-      const page = await doc.getPage(n);
-      const viewport = page.getViewport({ scale: 1 });
-      const width = viewport.width;
-      const height = viewport.height;
-      // La liste des opérations charge les polices (graisse) et donne les couleurs.
-      const opList = await page.getOperatorList();
-      const paint = buildPaintStream(opList.fnArray, opList.argsArray, ops);
-      const content = await page.getTextContent();
-
-      const items: TextItem[] = [];
-      let streamPos = 0;
-      let aligned = paint.chars.length > 0;
-      for (const raw of content.items) {
-        if (!("str" in raw)) continue;
-        const str = cleanGlyphs(raw.str.normalize("NFC"));
-        const t = raw.transform as number[];
-        const fontSize = Math.hypot(t[2] ?? 0, t[3] ?? 0) || Math.abs(t[3] ?? 0) || raw.height;
-        // Couleurs des caractères de ce fragment, retrouvées dans la liste des opérations.
-        let hiddenByColor: HiddenReason | undefined;
-        const rawChars = [...raw.str.replace(/\s+/g, "")];
-        if (aligned && rawChars.length > 0) {
-          const span: PaintChar[] = [];
-          for (const ch of rawChars) {
-            const entry = paint.chars[streamPos];
-            if (!entry || !sameChar(entry.ch, ch)) {
-              aligned = false; // alignement perdu : on renonce à la couleur pour la suite de la page
-              break;
-            }
-            span.push(entry);
-            streamPos++;
-          }
-          if (aligned) hiddenByColor = judgeColor(span, paint.backgrounds, t[4] ?? 0, t[5] ?? 0, raw.width, fontSize);
-        }
-        if (str.length === 0) continue;
-        const font = page.commonObjs.has(raw.fontName) ? (page.commonObjs.get(raw.fontName) as { name?: string; bold?: boolean; black?: boolean; italic?: boolean }) : undefined;
-        const fontName = font?.name ?? raw.fontName;
-        const bold = Boolean(font?.bold || font?.black || /bold|black|heavy|semibold|demi/i.test(fontName));
-        const italic = Boolean(font?.italic || /italic|oblique/i.test(fontName));
-        const x = t[4] ?? 0;
-        const baseline = t[5] ?? 0;
-        const y = height - baseline - fontSize;
-        const item: TextItem = {
-          text: str,
-          page: n,
-          x,
-          y,
-          width: raw.width,
-          height: fontSize,
-          fontSize,
-          fontName,
-          bold,
-          italic,
-        };
-        const hidden = hiddenByColor ?? hiddenByGeometry(item, width, height);
-        if (hidden) item.hidden = hidden;
-        items.push(item);
+      try {
+        pages.push(await readPage(doc, n, ops));
+      } catch {
+        // Une page abîmée ne fait pas perdre les autres.
+        failedPages.push(n);
+        pages.push({ width: 0, height: 0, items: [] });
       }
-      pages.push({ width, height, items });
-      page.cleanup();
     }
   } finally {
     await doc.destroy();
   }
-  return { pages };
+  if (failedPages.length === pages.length) throw new PdfReadError("PDF illisible : aucune page n'a pu être lue", "corrompu");
+  return failedPages.length ? { pages, failedPages } : { pages };
+}
+
+type PdfDoc = Awaited<ReturnType<PdfJs["getDocument"]>["promise"]>;
+
+async function readPage(doc: PdfDoc, n: number, ops: PdfJs["OPS"]): Promise<RawPdf["pages"][number]> {
+  const page = await doc.getPage(n);
+  const viewport = page.getViewport({ scale: 1 });
+  const width = viewport.width;
+  const height = viewport.height;
+  // La liste des opérations charge les polices (graisse) et donne les couleurs.
+  const opList = await page.getOperatorList();
+  const paint = buildPaintStream(opList.fnArray, opList.argsArray, ops);
+  const content = await page.getTextContent();
+
+  const items: TextItem[] = [];
+  let streamPos = 0;
+  let aligned = paint.chars.length > 0;
+  for (const raw of content.items) {
+    if (!("str" in raw)) continue;
+    const str = cleanGlyphs(raw.str.normalize("NFC"));
+    const t = raw.transform as number[];
+    const fontSize = Math.hypot(t[2] ?? 0, t[3] ?? 0) || Math.abs(t[3] ?? 0) || raw.height;
+    // Couleurs des caractères de ce fragment, retrouvées dans la liste des opérations.
+    let hiddenByColor: HiddenReason | undefined;
+    const rawChars = [...raw.str.replace(/\s+/g, "")];
+    if (aligned && rawChars.length > 0) {
+      const span: PaintChar[] = [];
+      for (const ch of rawChars) {
+        const entry = paint.chars[streamPos];
+        if (!entry || !sameChar(entry.ch, ch)) {
+          aligned = false; // alignement perdu : on renonce à la couleur pour la suite de la page
+          break;
+        }
+        span.push(entry);
+        streamPos++;
+      }
+      if (aligned) hiddenByColor = judgeColor(span, paint.backgrounds, t[4] ?? 0, t[5] ?? 0, raw.width, fontSize);
+    }
+    if (str.length === 0) continue;
+    const font = page.commonObjs.has(raw.fontName) ? (page.commonObjs.get(raw.fontName) as { name?: string; bold?: boolean; black?: boolean; italic?: boolean }) : undefined;
+    const fontName = font?.name ?? raw.fontName;
+    const bold = Boolean(font?.bold || font?.black || /bold|black|heavy|semibold|demi/i.test(fontName));
+    const italic = Boolean(font?.italic || /italic|oblique/i.test(fontName));
+    const x = t[4] ?? 0;
+    const baseline = t[5] ?? 0;
+    const y = height - baseline - fontSize;
+    const item: TextItem = {
+      text: str,
+      page: n,
+      x,
+      y,
+      width: raw.width,
+      height: fontSize,
+      fontSize,
+      fontName,
+      bold,
+      italic,
+    };
+    const hidden = hiddenByColor ?? hiddenByGeometry(item, width, height);
+    if (hidden) item.hidden = hidden;
+    items.push(item);
+  }
+  page.cleanup();
+  return { width, height, items };
 }
 
 function sameChar(a: string, b: string): boolean {

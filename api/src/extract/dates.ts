@@ -69,7 +69,16 @@ function monthValue(y: number, month: number, edge: "start" | "end"): number {
   return y + (edge === "start" ? month - 1 : month) / 12;
 }
 
+/** Années admises, les mêmes que celles cherchées dans le texte. */
+const MIN_YEAR = 1950;
+const MAX_YEAR = 2069;
+
 export function parseOneDate(raw: string, edge: "start" | "end"): { value: number; precision: "mois" | "annee" } | null {
+  const r = parseRawDate(raw, edge);
+  return r && r.value >= MIN_YEAR && r.value < MAX_YEAR + 1.001 ? r : null;
+}
+
+function parseRawDate(raw: string, edge: "start" | "end"): { value: number; precision: "mois" | "annee" } | null {
   const s = fold(raw).trim();
   let m = /^(?:(?:1er|\d{1,2})\s+)?([a-z]+)\.?\s*(?:de\s+|')?(\d{4})$/.exec(s);
   if (m) {

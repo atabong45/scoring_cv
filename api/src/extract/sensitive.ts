@@ -23,7 +23,9 @@ const TITLE_WORDS =
 type Rule = { kind: string; re: RegExp; token: string };
 
 const RULES: Rule[] = [
-  { kind: "email", re: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, token: "[EMAIL]" },
+  // Longueurs bornées (limites de la norme) : sans borne, une longue suite de lettres avant un « @ »
+  // coûtait un temps quadratique (11 s pour 100 000 caractères).
+  { kind: "email", re: /[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,6}/g, token: "[EMAIL]" },
   { kind: "lien", re: /\b(?:https?:\/\/|www\.)\S+|\b(?:linkedin\.com|github\.com|gitlab\.com)\/\S+/gi, token: "[LIEN]" },
   {
     kind: "telephone",
