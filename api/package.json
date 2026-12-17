@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "gen:samples": "tsx test/generator/write-samples.ts",
-    "migrate:dev": "tsx src/db/migrate.ts"
+    "migrate:dev": "tsx src/db/migrate.ts",
+    "bench": "tsx bench/bench.ts"
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.10",
